@@ -2,7 +2,7 @@
   "name": "agent-run-gemini",
   "private": true,
   "dependencies": {
-    "@google/gemini-cli": "0.67.0",
+    "@google/gemini-cli": "0.70.0",
     "@playwright/mcp": "0.0.85"
   }
 }
