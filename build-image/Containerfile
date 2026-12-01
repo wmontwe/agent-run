@@ -27,7 +27,8 @@ FROM docker.io/library/eclipse-temurin:25-jdk@sha256:b8705e936964c228dfce359e63d
 
 # Pinned by digest (the multi-arch index), so a rebuild never picks up a changed base.
 FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
-# curl and unzip install the wrapper's distribution; git for builds that use it. The
+# curl and unzip install the wrapper's distribution; git for builds that use it, and
+# openssh-client for its ssh-keygen (SSH-signed commits). The
 # Android SDK's Linux tools (aidl, aapt2) exist for x86_64 only; the Podman machine runs them
 # emulated, with these x86_64 libraries. Each session's display and browser run here too:
 # Xvfb, Chromium and Node for the Playwright MCP server, and the X11, Mesa (software
@@ -35,7 +36,7 @@ FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d054
 # MCP server on its socket when the image runs a project's engram service.
 RUN dpkg --add-architecture amd64 \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl unzip git \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip git openssh-client \
         libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
         xvfb chromium nodejs socat \
         libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libfreetype6 fontconfig libgl1 libegl1 libgl1-mesa-dri \

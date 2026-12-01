@@ -164,7 +164,10 @@ pub const CLI_JDK: &str = "/opt/jdk/25";
 /// mirror serves.
 pub const PROJECT_JDK: &str = "/opt/jdk/21";
 
-/// Prepares a command without running it or provisioning any tools.
+/// Prepares a command without running it or provisioning any tools. `private` holds the
+/// checkout's private folders (relative): when the project's `build` is one, output stays
+/// there, at the path builds and tests expect, in container storage; otherwise it's
+/// redirected into the build state.
 /// The caller still owns stdin, output streaming, cancellation and mount verification.
 /// In particular this is not an MCP stdio bridge, nor proof of downloader proxy compatibility.
 pub fn command(
@@ -173,6 +176,7 @@ pub fn command(
     cwd: &Path,
     args: &[String],
     downloads: &[(&str, String)],
+    private: &[String],
 ) -> Result<Command, String> {
     let (workspace, cwd) = checked_cwd(workspace, cwd)?;
     let root = find_root(&workspace, &cwd)?;
@@ -186,10 +190,6 @@ pub fn command(
         .current_dir(cwd)
         .env("KOTLIN_CLI_BOOTSTRAP_CACHE_DIR", state.join("bootstrap"))
         .env("KOTLIN_SHARED_CACHE_DIR", state.join("shared"))
-        .env(
-            "KOTLIN_TOOLCHAIN_BUILD_DIR",
-            state.join("projects").join(relative).join("build"),
-        )
         .env("KOTLIN_CLI_NO_WELCOME_BANNER", "1")
         .env("KOTLIN_TOOLCHAIN_FUS_ENABLED", "false")
         .env("KOTLIN_CLI_JAVA_HOME", CLI_JDK)
@@ -207,6 +207,15 @@ pub fn command(
         "GRADLE_OPTS",
     ] {
         command.env_remove(key);
+    }
+    let own = relative.join("build");
+    if private.iter().any(|p| Path::new(p) == own) {
+        command.env_remove("KOTLIN_TOOLCHAIN_BUILD_DIR");
+    } else {
+        command.env(
+            "KOTLIN_TOOLCHAIN_BUILD_DIR",
+            state.join("projects").join(relative).join("build"),
+        );
     }
     command.env("JAVA_HOME", PROJECT_JDK);
     command.envs(downloads.iter().map(|(key, value)| (*key, value)));
@@ -320,6 +329,7 @@ mod tests {
             &root.join("app/src"),
             &args,
             &[],
+            &[],
         )
         .unwrap()
         .output()
@@ -361,6 +371,7 @@ mod tests {
                 &[("kotlin".to_owned(), KOTLIN_REPOSITORY[0].to_owned())],
             )
             .0,
+            &[],
         )
         .unwrap();
         assert_eq!(cmd.get_program(), nested.join("kotlin"));
@@ -382,6 +393,27 @@ mod tests {
         assert_eq!(
             env[OsStr::new("KOTLIN_SHARED_CACHE_DIR")],
             Some(OsStr::new("/build-state/kotlin-toolchain/shared"))
+        );
+        // A private `build` keeps the output at the project's own path; another project's doesn't.
+        let private = |folders: &[&str]| {
+            let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+            let cmd = command(
+                &root,
+                Path::new("/build-state"),
+                &nested,
+                &[],
+                &[],
+                &folders,
+            )
+            .unwrap();
+            cmd.get_envs()
+                .find(|(k, _)| *k == OsStr::new("KOTLIN_TOOLCHAIN_BUILD_DIR"))
+                .and_then(|(_, v)| v.map(OsStr::to_os_string))
+        };
+        assert_eq!(private(&["tools/build"]), None);
+        assert_eq!(
+            private(&["build", "tools/out"]),
+            Some("/build-state/kotlin-toolchain/projects/tools/build".into())
         );
         assert_eq!(
             env[OsStr::new("KOTLIN_CLI_BOOTSTRAP_CACHE_DIR")],
@@ -417,7 +449,7 @@ mod tests {
             !env.contains_key(OsStr::new("HTTPS_PROXY")),
             "proxy settings must not be replaced"
         );
-        let from_root = command(&root, Path::new("/build-state"), &nested, &[], &[]).unwrap();
+        let from_root = command(&root, Path::new("/build-state"), &nested, &[], &[], &[]).unwrap();
         assert_eq!(
             from_root.get_envs().collect::<BTreeMap<_, _>>()
                 [OsStr::new("KOTLIN_TOOLCHAIN_BUILD_DIR")],

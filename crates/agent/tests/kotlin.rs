@@ -26,7 +26,8 @@ fn project() -> PathBuf {
     fs::set_permissions(root.join("kotlin"), fs::Permissions::from_mode(0o755)).unwrap();
     write(
         &root.join("module.yaml"),
-        "product: jvm/app\n\ndependencies:\n  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0\n",
+        // The image's JDK: Kotlin Toolchain's default (25) would be downloaded from GitHub.
+        "product: jvm/app\n\nsettings:\n  jvm:\n    jdk:\n      version: 21\n\ndependencies:\n  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0\n",
     );
     write(
         &root.join("src/main.kt"),
@@ -109,7 +110,18 @@ fn kotlin_run_builds_and_runs_through_the_https_mirror() {
     if !output.contains("no mirror remote for https://nodejs.org/dist") {
         failures.push(format!("missing remotes weren't reported:\n{output}"));
     }
-    // Nothing of the build in the checkout but the safety net's mount point.
+    // The output is in the project's own `build` (private storage), where agents see it.
+    if !exec(
+        &agent,
+        &root,
+        "test -d build/tasks && ! test -e /build-state/kotlin-toolchain/projects",
+    )
+    .status
+    .success()
+    {
+        failures.push("the output isn't in the project's build folder".into());
+    }
+    // On the host, nothing of the build in the checkout but the private folder's mount point.
     if fs::read_dir(root.join("build"))
         .map(|mut d| d.next().is_some())
         .unwrap_or(false)

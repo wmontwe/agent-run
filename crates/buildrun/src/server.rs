@@ -32,6 +32,8 @@ pub struct Config {
     pub mirror_ca: Option<PathBuf>,
     /// The mirror's remotes, `(id, upstream URL)`, from the policy.
     pub mirror_remotes: Vec<(String, String)>,
+    /// The checkout's private folders, relative: container storage at their checkout paths.
+    pub private: Vec<String>,
     /// Runs instead of Gradle/Cargo (tests); Kotlin fixtures supply their project wrapper.
     pub command: Option<PathBuf>,
 }
@@ -56,6 +58,13 @@ impl Config {
             command: std::env::var_os("AGENT_RUN_BUILD_COMMAND").map(PathBuf::from),
             mirror_ca: std::env::var_os("AGENT_RUN_MIRROR_CA").map(PathBuf::from),
             mirror_remotes: remotes(&std::env::var("AGENT_RUN_MIRROR_REMOTES").unwrap_or_default()),
+            // Paths with `,` are refused by the plan.
+            private: std::env::var("AGENT_RUN_PRIVATE")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
         })
     }
 
@@ -284,7 +293,14 @@ fn run(
                 "no mirror remote for {upstream} in the policy's mirror.remotes: Kotlin Toolchain can't download from it"
             ));
         }
-        kotlin::command(&workspace, &config.build_state, &cwd, &[], &downloads)?
+        kotlin::command(
+            &workspace,
+            &config.build_state,
+            &cwd,
+            &[],
+            &downloads,
+            &config.private,
+        )?
     } else {
         match &config.command {
             Some(stand_in) => Command::new(stand_in),
@@ -515,6 +531,7 @@ mod tests {
             command: None,
             mirror_ca: None,
             mirror_remotes: remotes("central=https://repo.maven.apache.org/maven2"),
+            private: Vec::new(),
         };
         let options = config.options().join(" ");
         assert!(options.contains("--no-problems-report"));

@@ -39,8 +39,10 @@ pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle 
      `repositories: - url: mavenLocal` and `publish: true`) doesn't resolve, publish that module \
      here first with `kotlin-run publish mavenLocal -m <module>` (`gradle-run publishToMavenLocal` \
      for Gradle); the build container's Maven local repository is kept between builds. Caches are under \
-     `/build-state/kotlin-toolchain/{bootstrap,shared}`; default results are under \
-     `/build-state/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build`. \
+     `/build-state/kotlin-toolchain/{bootstrap,shared}`; results are in the project's own `build` folder \
+     (container storage, not the host's), or under \
+     `/build-state/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build` for a project \
+     added after the pod started. \
      Report actual download errors (a missing mirror remote is named in the output); hosts \
      go in the host-side policy. Do not run on the host as a workaround. Builds are noninteractive. \
      `kotlin-run run` holds a build slot until it exits; Compose MCP's bidirectional stdio \
@@ -268,6 +270,7 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
             settings.max_concurrent.to_string(),
         ),
         ("AGENT_RUN_MIRROR_CA", buildrun::trust::CA.to_owned()),
+        ("AGENT_RUN_PRIVATE", private_folders(plan)),
         (
             "JAVA_TOOL_OPTIONS",
             format!(
@@ -296,6 +299,17 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
         "/usr/local/bin/gradle-run-server".into(),
     ]);
     args
+}
+
+/// The plan's private folders, relative, for the build server: a Kotlin Toolchain project's
+/// `build` among them keeps its output.
+fn private_folders(plan: &Plan) -> String {
+    plan.mounts
+        .iter()
+        .filter(|m| matches!(m.kind, mountplan::Kind::Private { .. }))
+        .map(|m| m.relative.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The new SDK volume gets the host SDK's licenses, without which the Android Gradle Plugin
@@ -427,6 +441,37 @@ mod tests {
             ])),
             ""
         );
+    }
+
+    #[test]
+    fn the_build_server_learns_the_private_folders() {
+        let mount = |relative: &str, kind| mountplan::Mount {
+            relative: relative.into(),
+            kind,
+            host_ino: None,
+        };
+        let plan = Plan {
+            checkout: "/Users/me/app".into(),
+            volume: "v".into(),
+            mounts: vec![
+                mount("", mountplan::Kind::Workspace),
+                mount("lib", mountplan::Kind::Pin),
+                mount(
+                    "lib/build",
+                    mountplan::Kind::Private {
+                        subpath: "private/lib/build".into(),
+                    },
+                ),
+                mount("secrets", mountplan::Kind::Mask),
+                mount(
+                    "build",
+                    mountplan::Kind::Private {
+                        subpath: "private/build".into(),
+                    },
+                ),
+            ],
+        };
+        assert_eq!(private_folders(&plan), "lib/build,build");
     }
 
     #[test]

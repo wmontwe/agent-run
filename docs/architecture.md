@@ -168,9 +168,11 @@ do not replace macOS-specific verification.
 Kotlin Toolchain requests discover an executable project-local wrapper within the canonical
 checkout, rejecting escaping wrapper symlinks and missing nested project wrappers rather
 than using a global installation, and wrappers older than 0.14.0. Plugin argv is forwarded
-verbatim. Bootstrap/shared caches and default output roots are namespaced under
-`/build-state/kotlin-toolchain`; Kotlin project/module manifests also trigger private
-`build` safety nets. Explicit folder rules are compared canonically to avoid conflicting
+verbatim. Bootstrap/shared caches are namespaced under `/build-state/kotlin-toolchain`.
+Kotlin project/module manifests trigger private `build` folders; the build container learns
+the plan's private folders (`AGENT_RUN_PRIVATE`), and output stays in a project's private
+`build`, at the path its tests and nested builds expect. A root without one (added after the
+pod started) is redirected under `/build-state/kotlin-toolchain/projects`. Explicit folder rules are compared canonically to avoid conflicting
 duplicate mounts. Kotlin Toolchain has no proxy support: each of its download addresses
 (0.14.0 lets every one be replaced) points at the mirror remote of that upstream, found by
 URL like Gradle's repositories; a missing remote is reported. The Kotlin CLI runs on the
@@ -196,9 +198,10 @@ do not replace macOS-specific verification.
 Kotlin Toolchain requests discover an executable project-local wrapper within the canonical
 checkout, rejecting escaping wrapper symlinks and missing nested project wrappers rather
 than using a global installation. Plugin argv is forwarded verbatim. Bootstrap/shared
-caches and default output roots are namespaced under `/build-state/kotlin-toolchain`;
-Kotlin project/module manifests also trigger private `build` safety nets. Explicit folder
-rules are compared canonically to avoid conflicting duplicate mounts. Image JVM selectors
+caches are namespaced under `/build-state/kotlin-toolchain`; output stays in a project's
+private `build` folder (from its project/module manifests), or under
+`/build-state/kotlin-toolchain/projects` when the root has none. Explicit folder rules are compared
+canonically to avoid conflicting duplicate mounts. Image JVM selectors
 and JVM-option variables are removed; Kotlin owns provisioning and JVM selection for
 projects. The Kotlin CLI itself runs on the image's Temurin 25 (`KOTLIN_CLI_JAVA_HOME`),
 chosen always, not as a fallback, so the launcher downloads no runtime. The wrapper fetches

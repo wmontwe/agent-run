@@ -331,10 +331,13 @@ container (Kotlin/Native has no compiler for Linux on arm64): build them on the 
 The Mac's `~/.m2` isn't shared. Modules a project publishes to `mavenLocal` for its own
 use (such as a compiler plugin) are published once in the build container, where they're kept.
 
-Caches use `/build-state/kotlin-toolchain/{bootstrap,shared}`. Default build output uses
-`/build-state/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build`.
-Existing host build folders are hidden; Gradle settings and Kotlin project/module roots
-get private build-folder safety nets even when the folder is initially absent. Explicit
+Caches use `/build-state/kotlin-toolchain/{bootstrap,shared}`. Existing host build folders
+are hidden; Gradle settings and Kotlin project/module roots get private build folders even
+when the folder is initially absent. Build output stays in the project's own `build` folder,
+in that private storage, where tests and nested `./kotlin` calls expect it. A project root
+added after the pod started gets its output under
+`/build-state/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build` until
+`agent restart`. Explicit
 output overrides and plugin source edits remain possible and need normal review.
 
 Commands are noninteractive. `kotlin-run run` keeps a queue slot until it exits. Compose
