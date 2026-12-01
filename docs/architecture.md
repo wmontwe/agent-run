@@ -60,7 +60,7 @@ storage to communicate with the host save process.
 | `sessions` | Agent-container preparation and arguments, independent of CLI conventions. |
 | `builds` / `buildrun` | Build-container state, typed Gradle/Cargo/Kotlin Toolchain backends and their shared request/queue/output protocol. |
 | `vision` | Per-session display and browser in the build container. |
-| `egress` / `approvals` | Proxy rules, denials, session grants and persistent approval edits (destinations and relay repositories). |
+| `egress` / `approvals` | Proxy rules, denials, session grants and persistent approval edits (destinations and relay repositories), and the user's engram package declaration. |
 | `relay` / `mirror` | Restricted GitHub API access and dependency repository configuration. |
 | `engram` | Separate context service, socket/mounts and requested host saves. |
 | `agent` | Composition, progress, public commands and lifecycle ownership. |
@@ -174,7 +174,7 @@ verbatim. Bootstrap/shared caches and default output roots are namespaced under
 duplicate mounts. Kotlin Toolchain has no proxy support: each of its download addresses
 (0.14.0 lets every one be replaced) points at the mirror remote of that upstream, found by
 URL like Gradle's repositories; a missing remote is reported. The Kotlin CLI runs on the
-image's Temurin 25, which is also `JAVA_HOME`, used by Kotlin Toolchain when it matches a
+image's Temurin 25; `JAVA_HOME` is Temurin 21, used by Kotlin Toolchain when it matches a
 project's JDK criteria. Other JDK versions would come from vendor hosts no mirror serves.
 Kotlin/Native has no Linux arm64 compiler, so iOS targets don't build in the container. The
 foreground protocol closes stdin and is not a Compose MCP transport.

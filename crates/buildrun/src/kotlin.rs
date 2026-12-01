@@ -154,11 +154,15 @@ pub fn downloads(
     (env, missing)
 }
 
-/// The image's Temurin 25: the Kotlin CLI's own runtime (instead of the Zulu JRE the launcher
-/// would download from Azul), and `JAVA_HOME`, which Kotlin Toolchain uses for a project when it
-/// matches the project's JDK criteria. A project needing another JDK would download one from
-/// its vendor's host, which no mirror serves.
-pub const JDK: &str = "/opt/jdk/25";
+/// The image's Temurin 25: the Kotlin CLI's own runtime, instead of the Zulu JRE the launcher
+/// would download from Azul. It doesn't build projects.
+pub const CLI_JDK: &str = "/opt/jdk/25";
+
+/// The image's Temurin 21: `JAVA_HOME`, which Kotlin Toolchain uses for a project when it
+/// matches the project's JDK criteria. 21, not 25: libraries projects use don't all support 25
+/// yet. A project needing another JDK would download one from its vendor's host, which no
+/// mirror serves.
+pub const PROJECT_JDK: &str = "/opt/jdk/21";
 
 /// Prepares a command without running it or provisioning any tools.
 /// The caller still owns stdin, output streaming, cancellation and mount verification.
@@ -188,7 +192,7 @@ pub fn command(
         )
         .env("KOTLIN_CLI_NO_WELCOME_BANNER", "1")
         .env("KOTLIN_TOOLCHAIN_FUS_ENABLED", "false")
-        .env("KOTLIN_CLI_JAVA_HOME", JDK)
+        .env("KOTLIN_CLI_JAVA_HOME", CLI_JDK)
         // Builds don't use the image JDK: not through variables, nor its prepended PATH entry.
         .env(
             "PATH",
@@ -204,7 +208,7 @@ pub fn command(
     ] {
         command.env_remove(key);
     }
-    command.env("JAVA_HOME", JDK);
+    command.env("JAVA_HOME", PROJECT_JDK);
     command.envs(downloads.iter().map(|(key, value)| (*key, value)));
     // The CLI resolves from the mirror over HTTPS: its JVM trusts agent-run's authority.
     command.env("KOTLIN_CLI_JAVA_OPTIONS", crate::trust::java_options());
@@ -308,7 +312,7 @@ mod tests {
     fn executes_the_wrapper_with_plugin_arguments_and_no_image_jvm_selection() {
         let scratch = Scratch::new();
         let root = scratch.project("checkout");
-        fs::write(root.join("kotlin"), "#!/bin/sh\nkotlin_cli_version=0.14.0\n[ \"${JAVA_HOME-}\" = /opt/jdk/25 ] || exit 91\n[ \"${KOTLIN_CLI_JAVA_HOME-}\" = /opt/jdk/25 ] || exit 92\n[ -z \"${JAVA_TOOL_OPTIONS+x}\" ] || exit 93\ncase \"$PATH\" in */opt/jdk/*) exit 94 ;; esac\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'cwd=<%s>\\n' \"$PWD\"\nexit 7\n").unwrap();
+        fs::write(root.join("kotlin"), "#!/bin/sh\nkotlin_cli_version=0.14.0\n[ \"${JAVA_HOME-}\" = /opt/jdk/21 ] || exit 91\n[ \"${KOTLIN_CLI_JAVA_HOME-}\" = /opt/jdk/25 ] || exit 92\n[ -z \"${JAVA_TOOL_OPTIONS+x}\" ] || exit 93\ncase \"$PATH\" in */opt/jdk/*) exit 94 ;; esac\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'cwd=<%s>\\n' \"$PWD\"\nexit 7\n").unwrap();
         let args = ["do", "customCommand", "--module", "a b", "", "λ\t%"].map(String::from);
         let output = command(
             &root,
@@ -388,7 +392,7 @@ mod tests {
         assert_eq!(env[OsStr::new("JAVA_TOOL_OPTIONS")], None);
         assert_eq!(
             env[OsStr::new("JAVA_HOME")],
-            Some(OsStr::new("/opt/jdk/25"))
+            Some(OsStr::new("/opt/jdk/21"))
         );
         assert_eq!(
             env[OsStr::new("KOTLIN_CLI_JAVA_OPTIONS")],

@@ -1,14 +1,17 @@
-//! Approved egress destinations and GitHub repositories: session
+//! Approved egress destinations and GitHub repositories, and a project's engram package: session
 //! approvals, kept in the state folder until the project's pod is removed, and project and
-//! global approvals, edited in `policy.toml` with the user's comments and layout kept.
+//! global approvals and declarations, edited in `policy.toml` with the user's comments and
+//! layout kept.
 //!
 //! A session approval is a file because `agent allow` runs apart from the sessions, and every
 //! start and end rebuilds the proxy's rules from the policy and these files.
 
 mod commands;
+mod engram;
 mod repos;
 
 pub use commands::{Project, Scope, allow, parse_destination, revoke};
+pub use engram::{policy_remove_engram, policy_set_engram};
 pub use repos::{
     RepoList, RepoProject, RepoScope, SessionRepos, allow_repo, parse_repository, policy_add_repo,
     policy_remove_repo, revoke_repo,

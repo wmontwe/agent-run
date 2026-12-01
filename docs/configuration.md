@@ -297,8 +297,8 @@ have a writable home in the project's build state, so tools that write under `~`
 `~/.android`, Maven's `~/.m2`, pnpm's `~/.local`) work; agents don't see it.
 
 Kotlin Toolchain uses `JAVA_HOME` when it matches a project's JDK criteria: `kotlin-run`
-sets it to the image's Temurin 25, which also runs the Kotlin CLI. A project requiring
-another JDK version would download one from its vendor's host, which no mirror serves.
+sets it to the image's Temurin 21, which libraries support more widely than 25. The Kotlin
+CLI itself runs on Temurin 25. A project requiring another JDK version would download one from its vendor's host, which no mirror serves.
 
 `kotlin-run` forwards all CLI arguments, including project plugin commands through `do`.
 The default output/cache locations and foreground-command limitations are described in
@@ -353,15 +353,28 @@ with `agent allow HOST --project --agent NAME` from the checkout.
 First install/configure engram for the project on the host and build its MCP server.
 agent-run neither activates engram nor replaces your host configuration.
 
-Declare the existing package path:
+Declare the existing package path from the checkout:
+
+```sh
+cd ~/Projects/app
+agent engram ~/engram/projects/app   # checks the package and the links, then writes the policy
+agent engram                         # shows the declared package, or the one the links lead to
+agent engram --off                   # removes the declaration
+```
+
+`agent engram PACKAGE` refuses a package without engram-core and its built server, and a
+checkout whose links are missing, unlocked or lead elsewhere. It writes the same entry you
+can write by hand, keeping the policy's comments and layout:
 
 ```toml
 [projects."~/Projects/app"]
 engram = "~/engram/projects/app"
 ```
 
-If you already have that project table, add the `engram` key to it instead of repeating
-the header. The path is the project's engram package, not the checkout or `engram-core`.
+The path is the project's engram package, not the checkout or `engram-core`. agent-run
+never reads it from the checkout: the package decides what containers mount and which save
+script runs on your Mac. A change applies to the next session; when the project's pod
+runs, `agent engram` tells you to run `agent restart` first.
 
 The expected instructions/tool links must already exist and be locked by host engram
 setup. Agents receive instructions and skills read-only and make context changes through

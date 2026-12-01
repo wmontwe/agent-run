@@ -11,12 +11,14 @@
 //! agent allow --github OWNER/REPO [--session | --project | --global]  read-only GitHub, for
 //!                                                     this project's pod or every project
 //! agent revoke --github OWNER/REPO [--global]
+//! agent engram [PACKAGE | --off]   show, declare (checked first) or remove this project's
+//!                                   engram package in the policy
 //! agent denied               what this project's sessions were refused
 //! agent policy show          what the policy grants here
 //! ```
 //!
-//! `allow`, `revoke`, `denied` and `policy show` are about the project whose checkout holds
-//! the current folder.
+//! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
+//! checkout holds the current folder.
 //!
 //! Configuration and state live in `~/.agent-run`, or in `$AGENT_RUN_HOME` (tests).
 
@@ -60,13 +62,20 @@ fn main() -> ExitCode {
             let (_, agent) = options(flags)?;
             approve::revoke(&c, host, false, agent, &paths()?)
         })),
+        ["engram"] => done(here().and_then(|c| approve::engram(&c, None, &paths()?))),
+        ["engram", "--off"] => {
+            done(here().and_then(|c| approve::engram(&c, Some(None), &paths()?)))
+        }
+        ["engram", package] if !package.starts_with('-') => {
+            done(here().and_then(|c| approve::engram(&c, Some(Some(package)), &paths()?)))
+        }
         ["denied"] => done(here().and_then(|c| approve::denied(&c, &paths()?))),
         ["policy", "show"] => done(here().and_then(|c| approve::show(&c, &paths()?))),
         [agent, ref command @ ..] if agents::Agent::parse(agent).is_some() => {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | denied | policy show",
+            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show",
             names.join("|")
         )),
     };

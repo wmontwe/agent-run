@@ -376,3 +376,76 @@ fn approving_a_repository_picks_the_list_by_scope() {
     assert!(load().github_repos.is_empty());
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn declares_and_removes_a_projects_engram_package() {
+    let tmc = Path::new("/Users/me/Projects/tmc");
+    let home = Path::new(HOME);
+    // Replaced in place, keeping the table's other keys and comments.
+    let text = policy_set_engram(
+        POLICY,
+        tmc,
+        home,
+        Path::new("/Users/me/engram-work/projects/tmc"),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        text.contains("engram = \"~/engram-work/projects/tmc\""),
+        "{text}"
+    );
+    assert!(!text.contains("~/engram/tmc") && text.contains("# an approved destination"));
+    assert_eq!(
+        valid(&text).for_project(tmc).engram,
+        Some(Path::new("/Users/me/engram-work/projects/tmc"))
+    );
+    // The same declaration again changes nothing.
+    let again = policy_set_engram(
+        &text,
+        tmc,
+        home,
+        Path::new("/Users/me/engram-work/projects/tmc"),
+    );
+    assert_eq!(again.unwrap(), None);
+    // A project without a table gets one; paths outside home stay absolute.
+    let app = Path::new("/Users/me/Projects/app");
+    let text = policy_set_engram(&text, app, home, Path::new("/Volumes/x/engram/app"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        text.contains("[projects.\"~/Projects/app\"]\nengram = \"/Volumes/x/engram/app\""),
+        "{text}"
+    );
+    assert_eq!(
+        valid(&text).for_project(app).engram,
+        Some(Path::new("/Volumes/x/engram/app"))
+    );
+    // Removing leaves the project's other settings.
+    let text = policy_remove_engram(&text, tmc, home).unwrap().unwrap();
+    let policy = valid(&text);
+    assert_eq!(policy.for_project(tmc).engram, None);
+    assert_eq!(policy.for_agent(tmc, "pi").allow.len(), 1);
+    assert_eq!(policy_remove_engram(&text, tmc, home).unwrap(), None);
+    assert_eq!(
+        policy_remove_engram("version = 1\n", tmc, home).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn refuses_an_engram_value_that_isnt_a_path() {
+    let text = "version = 1\n[projects.\"~/Projects/tmc\"]\nengram = 3\n";
+    let error = policy_set_engram(
+        text,
+        Path::new("/Users/me/Projects/tmc"),
+        Path::new(HOME),
+        Path::new("/Users/me/engram-work/projects/tmc"),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .0
+            .contains("projects.\"~/Projects/tmc\".engram isn't a path"),
+        "{error}"
+    );
+}

@@ -260,7 +260,7 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
 fn a_slow_save_at_the_end_doesnt_block_session_starts() {
     let (base, repo, checkout, package) = fixture("engram-slow");
     // A save that hangs, as one waiting for a passphrase would.
-    let save = repo.join("engram-core/scripts/engram-save.sh");
+    let save = repo.join("engram-core/bin/engram");
     let _ = fs::remove_file(&save);
     fs::write(&save, "#!/bin/sh\nsleep 20\n").unwrap();
     std::fs::set_permissions(&save, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

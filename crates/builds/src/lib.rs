@@ -32,8 +32,8 @@ pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle 
      `kotlin-run show commands`, `kotlin-run do <plugin-command>`), not `./kotlin`: \
      it executes the project's checked-in wrapper in the build container, preserving its version, \
      checksum and command arguments. The wrapper must pin Kotlin Toolchain 0.14.0 or newer \
-     (updated on the host with `./kotlin update`); its downloads come through the dependency mirror, and it uses the \
-     image's JDK 25. iOS and other Kotlin/Native targets don't build here (no Linux arm64 \
+     (updated on the host with `./kotlin update`); its downloads come through the dependency mirror, and projects build on the \
+     image's JDK 21 (a project requiring another JDK version fails: no JDK downloads). iOS and other Kotlin/Native targets don't build here (no Linux arm64 \
      compiler); don't install a JDK or compiler here as a workaround. The host's Maven local \
      repository isn't shared: when a dependency the project publishes itself (a module with \
      `repositories: - url: mavenLocal` and `publish: true`) doesn't resolve, publish that module \

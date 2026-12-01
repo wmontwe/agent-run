@@ -7,6 +7,7 @@ use crate::{Paths, home_dir};
 use approvals::Scope;
 use pod::Project;
 use podman::{Object, Podman};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -226,6 +227,78 @@ pub fn show(folder: &Path, paths: &Paths) -> Result<(), String> {
             list(&grants.local),
             list(&session)
         );
+    }
+    Ok(())
+}
+
+/// `agent engram [PACKAGE | --off]`: shows, declares or removes the project's engram package.
+/// A package is checked as a session start checks it (engram-core, its built server, the
+/// checkout's locked links) before the policy names it.
+pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Result<(), String> {
+    let podman = Podman::default();
+    let project = project(&podman, paths, folder)?;
+    let checkout = &project.checkout;
+    let Some(change) = change else {
+        let policy = paths.load_policy()?;
+        match policy.for_project(checkout).engram {
+            Some(package) => println!("{}", package.display()),
+            None => {
+                println!("No engram package is declared for {}.", checkout.display());
+                // Only a suggestion: the checkout is agent-writable, so its links never
+                // declare anything; the declaration checks them again.
+                if let Some(package) = fs::canonicalize(checkout.join("AGENTS.local.md"))
+                    .ok()
+                    .and_then(|target| target.parent().map(Path::to_path_buf))
+                {
+                    println!(
+                        "Its AGENTS.local.md links into {0}; to use that package:\n  agent engram {0}",
+                        package.display()
+                    );
+                }
+            }
+        }
+        return Ok(());
+    };
+    let home = home_dir()?;
+    let _lock = pod::lock(&paths.state).map_err(|e| e.to_string())?;
+    let changed = match change {
+        Some(value) => {
+            let package =
+                fs::canonicalize(value).map_err(|e| format!("engram package {value}: {e}"))?;
+            engram::Engram::resolve(&package)?;
+            workspace::check_engram(checkout, &package).map_err(|e| e.to_string())?;
+            approvals::edit_policy(&paths.policy, &home, |text| {
+                approvals::policy_set_engram(text, checkout, &home, &package)
+            })
+            .map_err(|e| e.to_string())?
+        }
+        None => {
+            let removed = approvals::edit_policy(&paths.policy, &home, |text| {
+                approvals::policy_remove_engram(text, checkout, &home)
+            })
+            .map_err(|e| e.to_string())?;
+            if !removed {
+                return Err(format!(
+                    "no engram package is declared for {}",
+                    checkout.display()
+                ));
+            }
+            true
+        }
+    };
+    let what = match change {
+        Some(_) if !changed => "is already declared",
+        Some(_) => "is declared",
+        None => "is no longer declared",
+    };
+    eprintln!("agent-run: {}'s engram package {what}", checkout.display());
+    // The build container and the engram service keep what they started with.
+    if changed
+        && podman
+            .exists(Object::Pod, &project.pod())
+            .map_err(|e| e.to_string())?
+    {
+        eprintln!("agent-run: run `agent restart` here to apply it to the running pod");
     }
     Ok(())
 }

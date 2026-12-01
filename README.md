@@ -325,8 +325,8 @@ command registration.
 The project's wrapper must pin Kotlin Toolchain **0.14.0 or newer**; older wrappers are refused.
 Update it on your Mac with `./kotlin update` and commit the result. Its downloads come through the dependency mirror: add the
 remotes listed in [Kotlin Toolchain dependencies](docs/configuration.md#kotlin-toolchain-dependencies).
-The Kotlin CLI and projects on JDK 25 use the image's Temurin 25; a project requiring another
-JDK version can't download one. iOS and other Kotlin/Native targets don't build in the
+Projects build on the image's Temurin 21 (the Kotlin CLI itself runs on Temurin 25); a
+project requiring another JDK version can't download one. iOS and other Kotlin/Native targets don't build in the
 container (Kotlin/Native has no compiler for Linux on arm64): build them on the Mac.
 The Mac's `~/.m2` isn't shared. Modules a project publishes to `mavenLocal` for its own
 use (such as a compiler plugin) are published once in the build container, where they're kept.
@@ -358,8 +358,9 @@ Sessions in the same project share a pod network and can access each other's dis
 engram must already be installed and configured for the project **on the host**.
 agent-run does not activate it or replace your project's `.claude` setup.
 
-Build engram's server with `./gradlew installDist` in `engram-core/mcp-server`, then add the
-project's package path to [policy](docs/configuration.md#engram).
+Build engram's server with `./gradlew installDist` in `engram-core/mcp-server`, then declare
+the project's package from its checkout with `agent engram <package>`, which checks it and
+writes the [policy](docs/configuration.md#engram) entry. `agent engram --off` removes it.
 
 Agents receive instructions and skills read-only and update context through engram's MCP
 tools. A save request triggers a commit on your Mac using engram's save workflow and your

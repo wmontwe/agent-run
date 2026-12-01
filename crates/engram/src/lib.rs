@@ -64,9 +64,9 @@ impl Engram {
                 engram.repo.display()
             ));
         }
-        if !engram.core().join("scripts/engram-save.sh").is_file() {
+        if !engram.cli().is_file() {
             return Err(format!(
-                "{}: no engram-core with scripts/engram-save.sh",
+                "{}: no engram-core with bin/engram",
                 engram.repo.display()
             ));
         }
@@ -76,6 +76,10 @@ impl Engram {
 
     fn core(&self) -> PathBuf {
         self.repo.join("engram-core")
+    }
+
+    fn cli(&self) -> PathBuf {
+        self.core().join("bin/engram")
     }
 
     fn server(&self) -> PathBuf {
@@ -326,8 +330,11 @@ impl Engram {
         let Some(message) = commit_message(&new) else {
             return Ok(None);
         };
-        let output = Command::new(self.core().join("scripts/engram-save.sh"))
-            .args([&self.project, &message])
+        let output = Command::new(self.cli())
+            .arg("save")
+            .arg("--package")
+            .arg(&self.package)
+            .args(["--message", &message])
             .current_dir(&self.repo)
             .env("ENGRAM_ROOT", &self.repo)
             .output()
@@ -427,8 +434,8 @@ mod tests {
         let server = root.join("engram-core/mcp-server");
         fs::create_dir_all(server.join("src")).unwrap();
         fs::write(server.join("src/Main.kt"), "").unwrap();
-        fs::create_dir_all(root.join("engram-core/scripts")).unwrap();
-        fs::write(root.join("engram-core/scripts/engram-save.sh"), "").unwrap();
+        fs::create_dir_all(root.join("engram-core/bin")).unwrap();
+        fs::write(root.join("engram-core/bin/engram"), "").unwrap();
         fs::create_dir_all(root.join("projects/app/.memory")).unwrap();
         fs::write(root.join("AGENTS.md"), "").unwrap();
         fs::write(root.join("projects/app/AGENTS.md"), "").unwrap();

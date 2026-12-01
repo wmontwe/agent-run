@@ -148,7 +148,7 @@ fn kotlin_client_runs_the_project_wrapper_with_isolated_state_and_exact_argument
     let dir = scratch("kotlin");
     let root = dir.join("checkout");
     fs::write(root.join("project.yaml"), "modules: [app]\n").unwrap();
-    fs::write(root.join("kotlin"), "#!/bin/sh\nkotlin_cli_version=0.14.0\n[ \"${JAVA_HOME-}\" = /opt/jdk/25 ] || exit 91\n[ \"${KOTLIN_CLI_JAVA_HOME-}\" = /opt/jdk/25 ] || exit 92\n[ -z \"${JAVA_TOOL_OPTIONS+x}\" ] || exit 93\n[ \"$KOTLIN_TOOLCHAIN_FUS_ENABLED\" = false ] || exit 94\nif read -r unused; then exit 95; fi\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'cwd=%s\\nbuild=%s\\ncache=%s\\ndisplay=%s\\n' \"$PWD\" \"$KOTLIN_TOOLCHAIN_BUILD_DIR\" \"$KOTLIN_SHARED_CACHE_DIR\" \"$DISPLAY\"\nexit 7\n").unwrap();
+    fs::write(root.join("kotlin"), "#!/bin/sh\nkotlin_cli_version=0.14.0\n[ \"${JAVA_HOME-}\" = /opt/jdk/21 ] || exit 91\n[ \"${KOTLIN_CLI_JAVA_HOME-}\" = /opt/jdk/25 ] || exit 92\n[ -z \"${JAVA_TOOL_OPTIONS+x}\" ] || exit 93\n[ \"$KOTLIN_TOOLCHAIN_FUS_ENABLED\" = false ] || exit 94\nif read -r unused; then exit 95; fi\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'cwd=%s\\nbuild=%s\\ncache=%s\\ndisplay=%s\\n' \"$PWD\" \"$KOTLIN_TOOLCHAIN_BUILD_DIR\" \"$KOTLIN_SHARED_CACHE_DIR\" \"$DISPLAY\"\nexit 7\n").unwrap();
     fs::set_permissions(root.join("kotlin"), fs::Permissions::from_mode(0o755)).unwrap();
     let port = 23300 + (std::process::id() % 1000) as u16;
     let _server = Server::start(server_command(&dir, port, "http://mirror:8080", 1));
