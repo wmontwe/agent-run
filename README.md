@@ -346,6 +346,9 @@ provided by this build bridge.
 
 After updating the launcher/images, run `agent restart` in the Kotlin project and start a
 new agent session so it gets the client, matching build server, protections and instructions.
+When a rewritten JDK catalog is configured, the build server also clears only cached JDK
+catalog downloads and parsed JDK-list entries at startup, so a restart picks up refreshed
+catalog data without discarding other Kotlin caches.
 
 ## Browser and display
 

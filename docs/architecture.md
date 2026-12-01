@@ -178,9 +178,12 @@ duplicate mounts. Kotlin Toolchain has no proxy support: each of its download ad
 URL like Gradle's repositories; a missing remote is reported. JDKs too: agent-run publishes
 Kotlin Toolchain's JDK list in a mirror repository of its own (`agent_run`), each JDK's address
 rewritten to the remote for its vendor's host, at an address named after the remotes (Kotlin
-Toolchain caches downloads by address; build containers keep the list they started with). A trusted
-one-shot container from the build image fetches and writes it, not the project's build
-container. Kotlin Toolchain ignores the list's checksums. The Kotlin CLI runs on the image's
+Toolchain caches downloads by address; build containers keep the list they started with). When
+a rewritten list is configured, build-server startup removes only compressed JDK-list downloads
+and parsed JDK-list entries from shared and project state, so restarting picks up refreshed
+catalog data without clearing other Kotlin caches. A trusted one-shot container from the build
+image fetches and writes the list, not the project's build container. Kotlin Toolchain ignores
+the list's checksums. The Kotlin CLI runs on the image's
 Temurin 25; `JAVA_HOME` is Temurin 21, used without a download when it matches.
 Kotlin/Native has no Linux arm64 compiler, so iOS targets don't build in the container. The
 foreground protocol closes stdin and is not a Compose MCP transport.
@@ -212,7 +215,10 @@ chosen always, not as a fallback, so the launcher downloads no runtime. The wrap
 the distribution from JetBrains' caching proxy (`KOTLIN_CLI_DOWNLOAD_ROOT`): the repository
 itself redirects to a CDN host that changes, which an exact-host allowlist cannot follow. Its
 upstream checksums and cold download/authentication paths still require real integration
-acceptance. The foreground protocol closes stdin and is not a Compose MCP transport.
+acceptance. At build-server startup, a configured rewritten JDK catalog clears only its
+compressed downloads and parsed list entries from shared, fallback and private build state;
+agents' read-only state mount remains read-only. The foreground protocol closes stdin and is
+not a Compose MCP transport.
 
 Cancellation must remain observable during continuous output, installer-lock contention,
 downloads and extraction. Own request processes/descendants, reap them and release queue

@@ -5,7 +5,7 @@
 use crate::server::checked_cwd;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// The nearest project wrapper, without falling back to a global tool or another checkout.
@@ -232,6 +232,83 @@ pub fn command(
     // Proxy environment remains inherited from the build container. No anonymous TCP
     // credential bridge: pod-local listeners would also be reachable by agents.
     Ok(command)
+}
+
+/// Refreshes the mirrored JDK catalog and its parsed entries before serving builds.
+pub fn refresh_jdk_catalog_cache(
+    workspace: &Path,
+    build_state: &Path,
+    private: &[String],
+) -> Result<(), String> {
+    let kotlin_state = build_state.join("kotlin-toolchain");
+    remove_matching_files(&kotlin_state.join("shared/download.cache"), |name| {
+        name.ends_with("-jdks.json.xz")
+    })?;
+    clean_incremental_state(&kotlin_state.join("shared/incremental.state"))?;
+    clean_incremental_state(&kotlin_state.join("projects"))?;
+
+    for path in private.iter().map(Path::new).filter(|path| {
+        path.file_name().is_some_and(|name| name == "build")
+            && path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+    }) {
+        clean_incremental_state(&workspace.join(path))?;
+    }
+    Ok(())
+}
+
+fn clean_incremental_state(root: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(root) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", root.display())),
+    }
+
+    if root
+        .file_name()
+        .is_some_and(|name| name == "incremental.state")
+    {
+        return remove_matching_files(root, |name| name.starts_with("jdk-list-download-"));
+    }
+
+    let entries = fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", root.display()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        if file_type.is_dir() {
+            clean_incremental_state(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    }
+
+    let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if file_type.is_file() && matches(&name) {
+            fs::remove_file(entry.path())
+                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -543,5 +620,77 @@ mod tests {
         assert!(pin("0.14.0").is_ok());
         assert!(pin("0.15.0-dev-4640").is_ok());
         assert!(pin("1.0").is_ok());
+    }
+
+    #[test]
+    fn refreshes_jdk_catalog_and_parsed_entries_without_following_symlinks() {
+        let scratch = Scratch::new();
+        let workspace = scratch.0.join("workspace");
+        let build_state = scratch.0.join("build-state");
+        let kotlin_state = build_state.join("kotlin-toolchain");
+        let downloads = kotlin_state.join("shared/download.cache");
+        fs::create_dir_all(&downloads).unwrap();
+        for name in [
+            "63cdf1ea29-jdks.json.xz",
+            "c0d4e5b435-jdks.json.xz",
+            "keep-this-cache.xz",
+        ] {
+            fs::write(downloads.join(name), "cache").unwrap();
+        }
+        let catalog_target = scratch.0.join("linked-catalog");
+        fs::write(&catalog_target, "catalog").unwrap();
+        symlink(&catalog_target, downloads.join("linked-jdks.json.xz")).unwrap();
+
+        let global_state = kotlin_state.join("shared/incremental.state");
+        let private_build = workspace.join("apps/demo/build");
+        let fallback_build = kotlin_state.join("projects/apps/other/build");
+        for state in [
+            &global_state,
+            &private_build.join("incremental.state"),
+            &fallback_build.join("incremental.state"),
+        ] {
+            fs::create_dir_all(state).unwrap();
+            fs::write(state.join("jdk-list-download-old.bin"), "stale").unwrap();
+            fs::write(state.join("unrelated.bin"), "keep").unwrap();
+            fs::create_dir(state.join("jdk-list-download-directory")).unwrap();
+        }
+        let parsed_target = scratch.0.join("linked-parsed-entry");
+        fs::write(&parsed_target, "keep").unwrap();
+        symlink(
+            &parsed_target,
+            global_state.join("jdk-list-download-linked.bin"),
+        )
+        .unwrap();
+        let linked_project = scratch.0.join("linked-project");
+        let linked_state = linked_project.join("build/incremental.state");
+        fs::create_dir_all(&linked_state).unwrap();
+        fs::write(linked_state.join("jdk-list-download-old.bin"), "keep").unwrap();
+        symlink(
+            &linked_project,
+            kotlin_state.join("projects/linked-project"),
+        )
+        .unwrap();
+
+        refresh_jdk_catalog_cache(&workspace, &build_state, &["apps/demo/build".into()]).unwrap();
+
+        assert!(!downloads.join("63cdf1ea29-jdks.json.xz").exists());
+        assert!(!downloads.join("c0d4e5b435-jdks.json.xz").exists());
+        assert!(downloads.join("keep-this-cache.xz").exists());
+        assert!(fs::symlink_metadata(downloads.join("linked-jdks.json.xz")).is_ok());
+        assert!(catalog_target.exists());
+        for state in [
+            &global_state,
+            &private_build.join("incremental.state"),
+            &fallback_build.join("incremental.state"),
+        ] {
+            assert!(!state.join("jdk-list-download-old.bin").exists());
+            assert!(state.join("unrelated.bin").exists());
+            assert!(state.join("jdk-list-download-directory").is_dir());
+        }
+        assert!(fs::symlink_metadata(global_state.join("jdk-list-download-linked.bin")).is_ok());
+        assert!(parsed_target.exists());
+        assert!(linked_state.join("jdk-list-download-old.bin").exists());
+
+        refresh_jdk_catalog_cache(&workspace, &scratch.0.join("absent-build-state"), &[]).unwrap();
     }
 }

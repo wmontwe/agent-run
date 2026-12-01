@@ -14,6 +14,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let cache_refresh = if config.jdk_list.is_some() {
+        buildrun::kotlin::refresh_jdk_catalog_cache(
+            &config.workspace,
+            &config.build_state,
+            &config.private,
+        )
+    } else {
+        Ok(())
+    };
+    if let Err(e) = cache_refresh {
+        eprintln!("gradle-run-server: refreshing Kotlin Toolchain JDK catalog cache: {e}");
+        return ExitCode::FAILURE;
+    }
     // Before serving: every build's JVM and curl reach the mirror over HTTPS.
     if let Some(ca) = &config.mirror_ca {
         let Some(jdk) = config.jdks.last() else {
