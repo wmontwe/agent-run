@@ -34,6 +34,8 @@ pub struct Config {
     pub mirror_remotes: Vec<(String, String)>,
     /// The checkout's private folders, relative: container storage at their checkout paths.
     pub private: Vec<String>,
+    /// Kotlin Toolchain's JDK list on the mirror, rewritten to download every JDK through it.
+    pub jdk_list: Option<String>,
     /// Runs instead of Gradle/Cargo (tests); Kotlin fixtures supply their project wrapper.
     pub command: Option<PathBuf>,
 }
@@ -58,6 +60,9 @@ impl Config {
             command: std::env::var_os("AGENT_RUN_BUILD_COMMAND").map(PathBuf::from),
             mirror_ca: std::env::var_os("AGENT_RUN_MIRROR_CA").map(PathBuf::from),
             mirror_remotes: remotes(&std::env::var("AGENT_RUN_MIRROR_REMOTES").unwrap_or_default()),
+            jdk_list: std::env::var("AGENT_RUN_JDK_LIST")
+                .ok()
+                .filter(|s| !s.is_empty()),
             // Paths with `,` are refused by the plan.
             private: std::env::var("AGENT_RUN_PRIVATE")
                 .unwrap_or_default()
@@ -287,7 +292,10 @@ fn run(
         return Ok(130);
     }
     let mut command = if request.tool == Tool::Kotlin {
-        let (downloads, missing) = kotlin::downloads(&config.mirror, &config.mirror_remotes);
+        let (mut downloads, missing) = kotlin::downloads(&config.mirror, &config.mirror_remotes);
+        if let Some(list) = &config.jdk_list {
+            kotlin::use_jdk_list(&mut downloads, list);
+        }
         for upstream in missing {
             say(format!(
                 "no mirror remote for {upstream} in the policy's mirror.remotes: Kotlin Toolchain can't download from it"
@@ -532,6 +540,7 @@ mod tests {
             mirror_ca: None,
             mirror_remotes: remotes("central=https://repo.maven.apache.org/maven2"),
             private: Vec::new(),
+            jdk_list: None,
         };
         let options = config.options().join(" ");
         assert!(options.contains("--no-problems-report"));

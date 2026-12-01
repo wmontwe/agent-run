@@ -154,6 +154,14 @@ pub fn downloads(
     (env, missing)
 }
 
+/// Points Kotlin Toolchain's JDK list at `list`: the mirror's copy, rewritten so every JDK
+/// downloads through the mirror. Replaces the plain mirror of JetBrains' list.
+pub fn use_jdk_list(downloads: &mut Vec<(&'static str, String)>, list: &str) {
+    const KEY: &str = "KOTLIN_TOOLCHAIN_JETBRAINS_DOWNLOAD_URL";
+    downloads.retain(|(key, _)| *key != KEY);
+    downloads.push((KEY, list.to_owned()));
+}
+
 /// The image's Temurin 25: the Kotlin CLI's own runtime, instead of the Zulu JRE the launcher
 /// would download from Azul. It doesn't build projects.
 pub const CLI_JDK: &str = "/opt/jdk/25";
@@ -502,6 +510,19 @@ mod tests {
                 "https://github.com/pnpm/pnpm/releases/download",
             ]
         );
+        // The rewritten JDK list replaces the plain copy of JetBrains' list.
+        let mut env = env;
+        env.push((
+            "KOTLIN_TOOLCHAIN_JETBRAINS_DOWNLOAD_URL",
+            "https://mirror:8443/jd".into(),
+        ));
+        use_jdk_list(&mut env, "https://mirror:8443/agent_run");
+        let lists: Vec<_> = env
+            .iter()
+            .filter(|(k, _)| *k == "KOTLIN_TOOLCHAIN_JETBRAINS_DOWNLOAD_URL")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(lists, ["https://mirror:8443/agent_run"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Kotlin Toolchain through `kotlin-run` in a real session: a minimal JVM app with one
 //! dependency from Central, built and run from the agent's container. Every download goes
-//! through the mirror over HTTPS (Kotlin Toolchain can't use the proxy). Needs the Podman
+//! through the mirror over HTTPS (Kotlin Toolchain can't use the proxy), the module's JDK too,
+//! from the mirror's rewritten JDK list. Needs the Podman
 //! machine, the internet, and a project wrapper pinning Kotlin Toolchain 0.14.0 or newer to
 //! copy (`AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM`, the path of a `kotlin` script). The mirror's
 //! volume is kept between runs, so the distribution downloads once.
@@ -26,8 +27,8 @@ fn project() -> PathBuf {
     fs::set_permissions(root.join("kotlin"), fs::Permissions::from_mode(0o755)).unwrap();
     write(
         &root.join("module.yaml"),
-        // The image's JDK: Kotlin Toolchain's default (25) would be downloaded from GitHub.
-        "product: jvm/app\n\nsettings:\n  jvm:\n    jdk:\n      version: 21\n\ndependencies:\n  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0\n",
+        // Not the image's JAVA_HOME (21): provisioned from the mirror's rewritten JDK list.
+        "product: jvm/app\n\nsettings:\n  jvm:\n    jdk:\n      version: 17\n\ndependencies:\n  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0\n",
     );
     write(
         &root.join("src/main.kt"),
@@ -55,7 +56,8 @@ fn kotlin_run_builds_and_runs_through_the_https_mirror() {
     scratch.policy(
         "version = 1\n[mirror.remotes]\ncentral = \"https://repo.maven.apache.org/maven2\"\n\
          kotlin-toolchain = \"https://artifacts-caching-proxy.aws.intellij.net/packages.jetbrains.team/maven/p/amper/amper\"\n\
-         jetbrains-download = \"https://download.jetbrains.com\"\n",
+         jetbrains-download = \"https://download.jetbrains.com\"\n\
+         adoptium = \"https://github.com/adoptium\"\n",
     );
     let paths = scratch.paths();
     let mirror = scratch.namespace.name("mirror");
@@ -86,6 +88,16 @@ fn kotlin_run_builds_and_runs_through_the_https_mirror() {
                 &mirror,
                 Path::new("/"),
                 "ls /app/data/repositories/kotlin-toolchain/org/jetbrains/kotlin/kotlin-cli/*/*-dist.tgz",
+            )
+            .status
+            .success(),
+        ),
+        (
+            "the JDK came through the mirror",
+            exec(
+                &mirror,
+                Path::new("/"),
+                "ls /app/data/repositories/adoptium/temurin17-binaries/releases/download/*/*.tar.gz",
             )
             .status
             .success(),

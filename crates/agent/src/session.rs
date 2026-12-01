@@ -166,6 +166,7 @@ pub fn prepare(
                         .collect(),
                     mirror_url: mirror::URL,
                     mirror_ca: &services::mirror_tls(&paths).ca_cert(),
+                    jdk_list: mirror::jdk_list_url(&policy.mirror_remotes),
                     sdk_dir: sdk_dir.as_deref(),
                     host_sdk: sdk_dir
                         .clone()

@@ -3,6 +3,10 @@
 //! repositories, Gradle distributions and the Android SDK only through it. It downloads
 //! through the egress proxy from its own network, with its own allowlist; no tokens exist
 //! and the web interface is off, so clients can only read.
+//!
+//! It also serves Kotlin Toolchain's JDK list, rewritten so that each JDK downloads from the
+//! remote that serves its vendor's host (see [`Mirror::publish_jdk_list`]): Kotlin Toolchain
+//! then provisions any JDK a module asks for through the mirror.
 
 mod tls;
 
@@ -19,6 +23,13 @@ pub const ALIAS: &str = "mirror";
 pub const PORT: u16 = 8443;
 pub const URL: &str = "https://mirror:8443";
 
+/// A repository of agent-run's own: no remote, only what agent-run writes into it. Remote ids
+/// can't contain `_`, so it never collides with one.
+const OWN: &str = "agent_run";
+/// Where Kotlin Toolchain's JDK list comes from, and its path below that address.
+const JDK_LIST_UPSTREAM: &str = "https://download.jetbrains.com";
+const JDK_LIST_PATH: &str = "jdk/feed/v1/jdks.json.xz";
+
 /// Hosts a remote redirects to, which the mirror needs as well.
 fn redirects(host: &str) -> &'static [&'static str] {
     match host {
@@ -31,6 +42,8 @@ fn redirects(host: &str) -> &'static [&'static str] {
             "release-assets.githubusercontent.com",
         ],
         "plugins.gradle.org" => &["plugins-artifacts.gradle.org"],
+        // The JetBrains Runtime (Compose Hot Reload), from CloudFront.
+        "cache-redirector.jetbrains.com" => &["d2xrhe97vsfxuc.cloudfront.net"],
         "services.gradle.org" => &[
             "downloads.gradle.org",
             "github.com",
@@ -122,10 +135,86 @@ pub fn shared_config(remotes: &BTreeMap<String, String>, proxy: &str) -> String 
             )
         })
         .collect();
+    let own = format!(
+        r#"      {{
+        "id": {id},
+        "visibility": "PUBLIC",
+        "redeployment": false,
+        "storageProvider": {{ "type": "fs", "quota": "100%", "mount": "", "filePermissions": "600" }},
+        "proxied": []
+      }}"#,
+        id = json(OWN)
+    );
+    let repositories = repositories
+        .into_iter()
+        .chain(std::iter::once(own))
+        .collect::<Vec<_>>();
     format!(
         "{{\n  \"maven\": {{\n    \"repositories\": [\n{}\n    ]\n  }}\n}}\n",
         repositories.join(",\n")
     )
+}
+
+/// Where Kotlin Toolchain gets its JDK list (`KOTLIN_TOOLCHAIN_JETBRAINS_DOWNLOAD_URL`): the
+/// rewritten one, when a remote serves the original.
+pub fn jdk_list_url(remotes: &BTreeMap<String, String>) -> Option<String> {
+    upstream_remote(remotes).map(|_| format!("{URL}/{}", jdk_list_folder(remotes)))
+}
+
+/// The list's folder in agent-run's repository, named after the remotes it was rewritten for:
+/// Kotlin Toolchain caches what it downloaded by address, so a list for other remotes needs
+/// another address. Earlier lists stay, for build containers started with them.
+fn jdk_list_folder(remotes: &BTreeMap<String, String>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (id, url) in remotes {
+        hash.update(format!("{id}={url}\n"));
+    }
+    let digest: String = hash
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{OWN}/{digest}")
+}
+
+fn upstream_remote(remotes: &BTreeMap<String, String>) -> Option<&str> {
+    remotes
+        .iter()
+        .find(|(_, url)| url.as_str() == JDK_LIST_UPSTREAM)
+        .map(|(id, _)| id.as_str())
+}
+
+/// The JDK list with each package's address on a remote's URL replaced by that remote on the
+/// mirror (the longest matching remote). Others stay: Kotlin Toolchain can't reach them, and
+/// says so when a module needs one.
+pub fn rewrite_jdk_list(list: &str, remotes: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(list).map_err(|e| format!("the JDK list isn't JSON: {e}"))?;
+    let jdks = doc
+        .get_mut("jdks")
+        .and_then(|j| j.as_array_mut())
+        .ok_or("the JDK list has no `jdks`")?;
+    for jdk in jdks {
+        let Some(packages) = jdk.get_mut("packages").and_then(|p| p.as_array_mut()) else {
+            continue;
+        };
+        for package in packages {
+            let Some(url) = package.get_mut("url") else {
+                continue;
+            };
+            let Some(old) = url.as_str() else { continue };
+            let remote = remotes
+                .iter()
+                .filter(|(_, base)| old.starts_with(&format!("{base}/")))
+                .max_by_key(|(_, base)| base.len());
+            if let Some((id, base)) = remote {
+                *url = format!("{URL}/{id}{}", &old[base.len()..]).into();
+            }
+        }
+    }
+    Ok(doc.to_string())
 }
 
 /// Reposilite's local configuration: no web interface; no tokens exist.
@@ -213,6 +302,75 @@ impl Mirror<'_> {
         self.service
             .ensure(&options, self.image, &[], changed, OnChange::Restart)
     }
+
+    /// Publishes the rewritten JDK list (see [`rewrite_jdk_list`]) in agent-run's repository,
+    /// when a remote serves the original and the list for these remotes is missing (see
+    /// [`jdk_list_url`]). `network` is a pod's, where the mirror has its name; `image` is the build
+    /// image, which has curl and xz (the mirror's has neither). Nothing an agent runs takes part.
+    pub fn publish_jdk_list(
+        &self,
+        remotes: &BTreeMap<String, String>,
+        network: &str,
+        image: &str,
+    ) -> Result<(), PodmanError> {
+        let Some(upstream) = upstream_remote(remotes) else {
+            return Ok(());
+        };
+        let podman = self.service.podman;
+        let target = format!(
+            "/app/data/repositories/{}/{JDK_LIST_PATH}",
+            jdk_list_folder(remotes)
+        );
+        if podman
+            .run(&["exec", &self.service.container, "test", "-f", &target])
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let hardening = [
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+        ];
+        let ca = format!("{}:/ca.crt:ro,z", self.tls.ca_cert().display());
+        let source = format!("{URL}/{upstream}/{JDK_LIST_PATH}");
+        let mut fetch = vec!["run", "--rm", "--label", &self.service.label];
+        fetch.extend(hardening);
+        fetch.extend(["--network", network, "-v", &ca, "--entrypoint", "sh", image]);
+        fetch.extend([
+            "-c",
+            "curl -fsS --retry 30 --retry-connrefused --retry-delay 1 --cacert /ca.crt \"$1\" | xz -dc",
+            "sh",
+            &source,
+        ]);
+        let list = podman.run(&fetch)?;
+        let rewritten = rewrite_jdk_list(&list, remotes).map_err(|message| PodmanError {
+            command: format!("JDK list from {source}"),
+            message,
+        })?;
+        // In place: the VM's file share shows a renamed file as missing for seconds.
+        let file = self.service.config_dir.with_file_name("mirror-jdks.json");
+        std::fs::write(&file, rewritten).map_err(|e| PodmanError {
+            command: "write".into(),
+            message: format!("{}: {e}", file.display()),
+        })?;
+        let data = format!("{}:/app/data:z", self.volume);
+        let input = format!("{}:/jdks.json:ro,z", file.display());
+        // As the mirror's user; renamed into place, so the mirror never serves half a file.
+        let mut write = vec!["run", "--rm", "--label", &self.service.label];
+        write.extend(hardening);
+        write.extend(["--network", "none", "--user", "977:977"]);
+        write.extend(["-v", &data, "-v", &input, "--entrypoint", "sh", image]);
+        write.extend([
+            "-c",
+            "mkdir -p \"${1%/*}\" && xz -c /jdks.json > \"$1.new\" && chmod 600 \"$1.new\" && mv \"$1.new\" \"$1\"",
+            "sh",
+            &target,
+        ]);
+        podman.run(&write).map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -279,9 +437,70 @@ mod tests {
     }
 
     #[test]
+    fn jdks_download_from_the_remote_that_serves_their_host() {
+        let remotes: BTreeMap<String, String> = [
+            ("jetbrains-download", "https://download.jetbrains.com"),
+            ("adoptium", "https://github.com/adoptium"),
+            ("github", "https://github.com"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        // Another address for other remotes: Kotlin Toolchain caches lists by address.
+        let url = jdk_list_url(&remotes).unwrap();
+        assert!(url.starts_with("https://mirror:8443/agent_run/"), "{url}");
+        assert_eq!(jdk_list_url(&remotes).unwrap(), url);
+        let mut more = remotes.clone();
+        more.insert(
+            "jbr".into(),
+            "https://cache-redirector.jetbrains.com/intellij-jbr".into(),
+        );
+        assert_ne!(jdk_list_url(&more).unwrap(), url);
+        assert_eq!(jdk_list_url(&BTreeMap::new()), None);
+        let list = r#"{"jdks": [{"vendor": "x", "packages": [
+            {"url": "https://github.com/adoptium/temurin25-binaries/a.tar.gz", "sha256": "s"},
+            {"url": "https://github.com/bell-sw/b.tar.gz"},
+            {"url": "https://cdn.azul.com/zulu/c.tar.gz"},
+            {"url": "https://github.com/adoptiumX/d.tar.gz"}]}]}"#;
+        let out: serde_json::Value =
+            serde_json::from_str(&rewrite_jdk_list(list, &remotes).unwrap()).unwrap();
+        let urls: Vec<&str> = out["jdks"][0]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                // The longest remote wins; only whole path segments match.
+                "https://mirror:8443/adoptium/temurin25-binaries/a.tar.gz",
+                "https://mirror:8443/github/bell-sw/b.tar.gz",
+                "https://cdn.azul.com/zulu/c.tar.gz",
+                "https://mirror:8443/github/adoptiumX/d.tar.gz",
+            ]
+        );
+        assert_eq!(out["jdks"][0]["packages"][0]["sha256"], "s");
+        assert!(rewrite_jdk_list("[]", &remotes).is_err());
+        assert!(rewrite_jdk_list("not json", &remotes).is_err());
+    }
+
+    #[test]
+    fn the_jetbrains_runtime_follows_its_redirect() {
+        let remotes: BTreeMap<String, String> = [(
+            "jbr".to_owned(),
+            "https://cache-redirector.jetbrains.com/intellij-jbr".to_owned(),
+        )]
+        .into();
+        assert!(hosts(&remotes).contains(&"d2xrhe97vsfxuc.cloudfront.net".to_owned()));
+    }
+
+    #[test]
     fn one_stored_repository_per_remote() {
         let config = shared_config(&remotes(), "proxy:3128");
-        assert_eq!(config.matches("\"id\": ").count(), 5);
+        // And agent-run's own, without a remote.
+        assert_eq!(config.matches("\"id\": ").count(), 6);
+        assert!(config.contains("\"id\": \"agent_run\""));
         assert!(config.contains("\"id\": \"android-sdk\""));
         assert!(config.contains("\"reference\": \"https://services.gradle.org/distributions\""));
         assert!(config.contains("\"allowedExtensions\": [\".zip\", \".sha256\"]"));

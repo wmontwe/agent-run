@@ -32,8 +32,9 @@ pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle 
      `kotlin-run show commands`, `kotlin-run do <plugin-command>`), not `./kotlin`: \
      it executes the project's checked-in wrapper in the build container, preserving its version, \
      checksum and command arguments. The wrapper must pin Kotlin Toolchain 0.14.0 or newer \
-     (updated on the host with `./kotlin update`); its downloads come through the dependency mirror, and projects build on the \
-     image's JDK 21 (a project requiring another JDK version fails: no JDK downloads). iOS and other Kotlin/Native targets don't build here (no Linux arm64 \
+     (updated on the host with `./kotlin update`); its downloads come through the dependency mirror, and so do the JDKs \
+     projects ask for (`jvm.jdk`) and Compose Hot Reload's JetBrains Runtime; a JDK vendor without a mirror remote \
+     fails to download (report it). iOS and other Kotlin/Native targets don't build here (no Linux arm64 \
      compiler); don't install a JDK or compiler here as a workaround. The host's Maven local \
      repository isn't shared: when a dependency the project publishes itself (a module with \
      `repositories: - url: mavenLocal` and `publish: true`) doesn't resolve, publish that module \
@@ -90,6 +91,8 @@ pub struct Settings<'a> {
     pub mirror_url: &'a str,
     /// agent-run's authority for the mirror's HTTPS, on the host.
     pub mirror_ca: &'a Path,
+    /// Kotlin Toolchain's JDK list on the mirror ([`mirror::jdk_list_url`]), if it serves one.
+    pub jdk_list: Option<String>,
     /// `sdk.dir` from `local.properties`, checked.
     pub sdk_dir: Option<&'a Path>,
     /// The host's SDK, for its licenses.
@@ -272,6 +275,10 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
         ("AGENT_RUN_MIRROR_CA", buildrun::trust::CA.to_owned()),
         ("AGENT_RUN_PRIVATE", private_folders(plan)),
         (
+            "AGENT_RUN_JDK_LIST",
+            settings.jdk_list.clone().unwrap_or_default(),
+        ),
+        (
             "JAVA_TOOL_OPTIONS",
             format!(
                 "{JAVA_PROXY}{} {}",
@@ -423,6 +430,7 @@ mod tests {
             mirror_remotes: remotes.iter().map(|r| r.to_string()).collect(),
             mirror_url: "https://mirror:8443",
             mirror_ca: Path::new("/ca.crt"),
+            jdk_list: None,
             sdk_dir: None,
             host_sdk: None,
             licenses_copied: Path::new("/nonexistent"),
@@ -492,6 +500,7 @@ mod tests {
             mirror_remotes: vec!["central=https://repo.maven.apache.org/maven2".into()],
             mirror_url: "https://mirror:8443",
             mirror_ca: Path::new("/state/mirror-tls/ca.crt"),
+            jdk_list: Some("https://mirror:8443/agent_run".into()),
             sdk_dir: Some(&sdk),
             host_sdk: None,
             licenses_copied: Path::new("/nonexistent"),
@@ -513,6 +522,10 @@ mod tests {
         assert!(
             argv.windows(2)
                 .any(|pair| pair == ["--label", "agent-run.build-proxy-user=build-123"])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-e", "AGENT_RUN_JDK_LIST=https://mirror:8443/agent_run"])
         );
         let args = argv.join(" ");
         assert!(

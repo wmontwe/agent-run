@@ -27,6 +27,7 @@ fn settings<'a>(image: &'a str, sdk: &Path, record: &'a Path) -> builds::Setting
         mirror_remotes: vec![],
         mirror_url: "",
         mirror_ca: record,
+        jdk_list: None,
         sdk_dir: None,
         host_sdk: Some(sdk.to_path_buf()),
         licenses_copied: record,

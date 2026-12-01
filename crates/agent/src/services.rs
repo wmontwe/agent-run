@@ -72,6 +72,10 @@ impl<'a> Services<'a> {
         self.all()
             .iter()
             .try_for_each(|s| s.connect(network))
+            .map_err(err)?;
+        // On the pod's network, where the mirror has its name and certificate.
+        self.mirror
+            .publish_jdk_list(&policy.mirror_remotes, network, images::BUILD)
             .map_err(err)
     }
 

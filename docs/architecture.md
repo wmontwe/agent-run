@@ -175,9 +175,13 @@ the plan's private folders (`AGENT_RUN_PRIVATE`), and output stays in a project'
 pod started) is redirected under `/build-state/kotlin-toolchain/projects`. Explicit folder rules are compared canonically to avoid conflicting
 duplicate mounts. Kotlin Toolchain has no proxy support: each of its download addresses
 (0.14.0 lets every one be replaced) points at the mirror remote of that upstream, found by
-URL like Gradle's repositories; a missing remote is reported. The Kotlin CLI runs on the
-image's Temurin 25; `JAVA_HOME` is Temurin 21, used by Kotlin Toolchain when it matches a
-project's JDK criteria. Other JDK versions would come from vendor hosts no mirror serves.
+URL like Gradle's repositories; a missing remote is reported. JDKs too: agent-run publishes
+Kotlin Toolchain's JDK list in a mirror repository of its own (`agent_run`), each JDK's address
+rewritten to the remote for its vendor's host, at an address named after the remotes (Kotlin
+Toolchain caches downloads by address; build containers keep the list they started with). A trusted
+one-shot container from the build image fetches and writes it, not the project's build
+container. Kotlin Toolchain ignores the list's checksums. The Kotlin CLI runs on the image's
+Temurin 25; `JAVA_HOME` is Temurin 21, used without a download when it matches.
 Kotlin/Native has no Linux arm64 compiler, so iOS targets don't build in the container. The
 foreground protocol closes stdin and is not a Compose MCP transport.
 

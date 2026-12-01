@@ -325,8 +325,8 @@ command registration.
 The project's wrapper must pin Kotlin Toolchain **0.14.0 or newer**; older wrappers are refused.
 Update it on your Mac with `./kotlin update` and commit the result. Its downloads come through the dependency mirror: add the
 remotes listed in [Kotlin Toolchain dependencies](docs/configuration.md#kotlin-toolchain-dependencies).
-Projects build on the image's Temurin 21 (the Kotlin CLI itself runs on Temurin 25); a
-project requiring another JDK version can't download one. iOS and other Kotlin/Native targets don't build in the
+Kotlin Toolchain downloads the JDKs projects ask for, and Compose Hot Reload's JetBrains Runtime,
+through the mirror (a remote per JDK vendor). iOS and other Kotlin/Native targets don't build in the
 container (Kotlin/Native has no compiler for Linux on arm64): build them on the Mac.
 The Mac's `~/.m2` isn't shared. Modules a project publishes to `mavenLocal` for its own
 use (such as a compiler plugin) are published once in the build container, where they're kept.

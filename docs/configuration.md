@@ -277,6 +277,8 @@ central = "https://repo.maven.apache.org/maven2"
 google = "https://dl.google.com/dl/android/maven2"
 kotlin-toolchain = "https://artifacts-caching-proxy.aws.intellij.net/packages.jetbrains.team/maven/p/amper/amper"
 jetbrains-download = "https://download.jetbrains.com"   # the JDK list
+adoptium = "https://github.com/adoptium"                # Temurin JDKs
+jbr = "https://cache-redirector.jetbrains.com/intellij-jbr"  # JetBrains Runtime (Compose Hot Reload)
 google-downloads = "https://dl.google.com"              # the Android SDK
 nodejs = "https://nodejs.org/dist"                      # web targets
 pnpm = "https://github.com/pnpm/pnpm/releases/download" # web targets
@@ -296,9 +298,13 @@ build containers trust it): Kotlin Toolchain resolves from HTTPS repositories on
 have a writable home in the project's build state, so tools that write under `~` (Android's
 `~/.android`, Maven's `~/.m2`, pnpm's `~/.local`) work; agents don't see it.
 
-Kotlin Toolchain uses `JAVA_HOME` when it matches a project's JDK criteria: `kotlin-run`
-sets it to the image's Temurin 21, which libraries support more widely than 25. The Kotlin
-CLI itself runs on Temurin 25. A project requiring another JDK version would download one from its vendor's host, which no mirror serves.
+Kotlin Toolchain provisions the JDK each module asks for (`jvm.jdk`), and Compose Hot Reload's
+JetBrains Runtime, through the mirror. The mirror serves Kotlin Toolchain's JDK list (from the
+`jetbrains-download` remote) with each JDK's address rewritten to the remote for its vendor's
+host, so a JDK downloads once, into the mirror. Add a remote for each vendor your projects
+use; a JDK from a vendor without one fails to download. Kotlin Toolchain doesn't check the
+list's checksums. `JAVA_HOME` is the image's Temurin 21, used without a download when it
+matches a module's criteria; the Kotlin CLI itself runs on Temurin 25.
 
 `kotlin-run` forwards all CLI arguments, including project plugin commands through `do`.
 The default output/cache locations and foreground-command limitations are described in
