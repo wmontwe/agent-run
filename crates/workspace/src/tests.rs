@@ -320,14 +320,30 @@ fn checks_engram_entries_are_locked_links_into_the_package() {
     }
     assert!(check_engram(&root, &package).is_ok());
 
-    // A package entry without its link, and a link pointing elsewhere.
+    // Package entries without their links: all named at once, with the command that fixes them.
     fs::write(package.join(".mcp.json"), "{}").unwrap();
+    fs::create_dir_all(package.join(".pi")).unwrap();
+    let e = check_engram(&root, &package).unwrap_err().0;
     assert!(
-        check_engram(&root, &package)
-            .unwrap_err()
-            .0
-            .contains(".mcp.json is missing")
+        e.contains(".mcp.json: missing") && e.contains(".pi: missing"),
+        "{e}"
     );
+    let package_real = fs::canonicalize(&package).unwrap();
+    assert!(
+        e.contains(&format!(
+            "cd {} && {} stow",
+            root.display(),
+            package_real
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("engram-core/bin/engram")
+                .display()
+        )),
+        "{e}"
+    );
+    fs::remove_dir_all(package.join(".pi")).unwrap();
     symlink(base.join("claude-local.md"), root.join(".mcp.json")).unwrap();
     lock(&root.join(".mcp.json"));
     assert!(

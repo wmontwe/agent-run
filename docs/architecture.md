@@ -292,7 +292,10 @@ agent-run uses only engram's fixed commands (`engram-core/bin/engram`): the serv
 `engram mcp --package`, agents' read-only mounts are what `engram link-targets --package` prints
 (each refused unless it exists inside the engram repository and Podman can carry it), and host
 saves run `engram save --package`. A start probes the server once without input, so a server
-engram can't run fails the start with engram's own message.
+engram can't run fails the start with engram's own message. The package's MCP configurations name
+`engram-core/bin/engram mcp --package` for agents on the host; in agents' containers that path
+holds a read-only command of agent-run's that reaches the session's engram service for that
+package only and refuses engram's CLI, so the same configurations work in both.
 
 Agents request context saves through engram tools. The host save workflow commits context
 using host signing configuration. Workspace Git metadata stays read-only. Validate

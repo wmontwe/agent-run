@@ -212,7 +212,10 @@ pub fn prepare(
                         url: vision::browser_url(display),
                     }];
                     if let Some(engram) = &engram {
-                        extra.extend(engram.agent_args(&project));
+                        extra.extend(engram.agent_args(
+                            &project,
+                            &paths.state.join("engram-command").join(&project.id),
+                        )?);
                         let (command, args) = engram::Engram::bridge();
                         servers.push(agents::Server::Stdio {
                             name: "engram".into(),

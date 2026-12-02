@@ -304,25 +304,26 @@ pub fn check_engram(checkout: &Path, package: &Path) -> Result<(), WorkspaceErro
             .into_iter()
             .filter(|name| fs::symlink_metadata(package.join(name)).is_ok()),
     );
+    // Every problem at once: one `engram stow` fixes them all.
+    let mut problems = Vec::new();
     for name in expected {
         let path = checkout.join(name);
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|_| error(format!("engram entry {name} is missing; run engram stow")))?;
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            problems.push(format!("{name}: missing (the package has it)"));
+            continue;
+        };
         // The project's own tool folder: engram links only its skills into it (the folder is
         // read-only in containers as a project's agent configuration).
         if meta.is_dir() && AGENT_CONFIG.contains(&name) {
-            check_engram_skills(&path, &package.join(name).join("skills"))?;
+            problems.extend(check_engram_skills(
+                &path,
+                &package.join(name).join("skills"),
+            ));
             continue;
         }
         if !meta.file_type().is_symlink() {
-            return Err(error(format!(
-                "{name} is not engram's link; run engram stow"
-            )));
-        }
-        if meta.st_flags() & UF_IMMUTABLE == 0 {
-            return Err(error(format!(
-                "engram link {name} isn't locked; run engram stow"
-            )));
+            problems.push(format!("{name}: not a link (engram's would replace it)"));
+            continue;
         }
         if name != "CLAUDE.local.md" {
             let target = if name == "AGENTS.local.md" {
@@ -331,22 +332,41 @@ pub fn check_engram(checkout: &Path, package: &Path) -> Result<(), WorkspaceErro
                 package.join(name)
             };
             if fs::canonicalize(&path).ok() != fs::canonicalize(&target).ok() {
-                return Err(error(format!(
-                    "{name} doesn't link into the engram package {}",
-                    package.display()
-                )));
+                problems.push(format!("{name}: doesn't link into the package"));
+                continue;
             }
         }
+        if meta.st_flags() & UF_IMMUTABLE == 0 {
+            problems.push(format!("{name}: isn't locked"));
+        }
     }
-    Ok(())
+    if problems.is_empty() {
+        return Ok(());
+    }
+    // engram's own command, from its repository: <repository>/projects/<package>.
+    let engram = package
+        .parent()
+        .and_then(Path::parent)
+        .map(|repo| repo.join("engram-core/bin/engram"))
+        .unwrap_or_else(|| PathBuf::from("engram"));
+    Err(error(format!(
+        "{} isn't linked to its engram package {} the way engram links it:\n  {}\n\
+         Let engram recreate and lock the links, on this Mac:\n  cd {} && {} stow",
+        checkout.display(),
+        package.display(),
+        problems.join("\n  "),
+        checkout.display(),
+        engram.display()
+    )))
 }
 
 /// In a project's own tool folder, engram's skill links (those leading into the package's
 /// skills) must be locked like engram's other links.
-fn check_engram_skills(folder: &Path, package_skills: &Path) -> Result<(), WorkspaceError> {
+fn check_engram_skills(folder: &Path, package_skills: &Path) -> Vec<String> {
     let Ok(package_skills) = fs::canonicalize(package_skills) else {
-        return Ok(());
+        return Vec::new();
     };
+    let mut problems = Vec::new();
     for entry in fs::read_dir(folder.join("skills"))
         .into_iter()
         .flatten()
@@ -358,13 +378,15 @@ fn check_engram_skills(folder: &Path, package_skills: &Path) -> Result<(), Works
         let into_package =
             fs::canonicalize(entry.path()).is_ok_and(|t| t.starts_with(&package_skills));
         if meta.file_type().is_symlink() && into_package && meta.st_flags() & UF_IMMUTABLE == 0 {
-            let name = entry.path().display().to_string();
-            return Err(error(format!(
-                "engram's skill link {name} isn't locked; run engram stow"
-            )));
+            let name = entry
+                .path()
+                .strip_prefix(folder.parent().unwrap_or(folder))
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| entry.path().display().to_string());
+            problems.push(format!("{name}: isn't locked"));
         }
     }
-    Ok(())
+    problems
 }
 
 const UF_IMMUTABLE: u32 = 0x2;

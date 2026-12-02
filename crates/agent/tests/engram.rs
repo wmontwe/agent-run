@@ -48,7 +48,8 @@ fn text(output: &Output) -> String {
 }
 
 /// MCP over the bridge, as the agent's CLI talks to it: newline-delimited JSON-RPC on stdio.
-fn mcp(container: &str, calls: &[(&str, &str)]) -> String {
+/// `via` is the command that connects to the server, as an agent's MCP configuration has it.
+fn mcp(container: &str, via: &str, calls: &[(&str, &str)]) -> String {
     let mut lines = vec![
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned(),
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
@@ -64,7 +65,7 @@ fn mcp(container: &str, calls: &[(&str, &str)]) -> String {
             container,
             "sh",
             "-c",
-            "(cat; sleep 10) | socat - UNIX-CONNECT:/run/engram/mcp.sock",
+            &format!("(cat; sleep 10) | {via}"),
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -108,6 +109,16 @@ fn fixture(
     let package = repo.join("projects/app");
     write(&package.join("AGENTS.md"), "# app's engram context\n");
     write(&package.join(".memory/active-context.md"), "first state\n");
+    // The package's MCP configuration as engram writes it, for agents on the host.
+    write(
+        &package.join(".mcp.json"),
+        &format!(
+            r#"{{"mcpServers":{{"engram":{{"command":"{}","args":["mcp","--package","{}"],"env":{{"ENGRAM_ROOT":"{}"}}}}}}}}"#,
+            repo.join("engram-core/bin/engram").display(),
+            package.display(),
+            repo.display()
+        ),
+    );
     write(
         &package.join(".claude/skills/demo/SKILL.md"),
         "---\nname: demo\n---\nA demo skill.\n",
@@ -134,6 +145,7 @@ fn fixture(
         ),
         (".claude", "../engram-work/projects/app/.claude"),
         (".memory", "../engram-work/projects/app/.memory"),
+        (".mcp.json", "../engram-work/projects/app/.mcp.json"),
     ] {
         symlink(target, checkout.join(name)).unwrap();
         run("chflags", &["-h", "uchg", name], &checkout);
@@ -203,9 +215,43 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
             script.to_owned(),
         );
     }
+    // The package's MCP configuration works in the container too: its command reaches the
+    // session's engram service; engram's CLI doesn't run here.
+    let cli = repo.join("engram-core/bin/engram");
+    let config = text(&exec(&agent, &checkout, "cat .mcp.json"));
+    check(
+        "the package's MCP configuration resolves",
+        config.contains(&format!("\"command\":\"{}\"", cli.display())),
+        config,
+    );
+    let listed = mcp(
+        &agent,
+        &format!("{} mcp --package {}", cli.display(), package.display()),
+        &[],
+    );
+    check(
+        "the package's engram server answers in the container",
+        listed.contains("\"result\"") && listed.contains("\"id\":1"),
+        listed,
+    );
+    let save = exec(
+        &agent,
+        &checkout,
+        &format!(
+            "{} save --package {} --message x",
+            cli.display(),
+            package.display()
+        ),
+    );
+    check(
+        "engram's CLI doesn't run in the container",
+        save.status.code() == Some(1) && text(&save).contains("runs on the host"),
+        text(&save),
+    );
     // engram's own test covers the tools; here a note and its save go through a session.
     mcp(
         &agent,
+        "socat - UNIX-CONNECT:/run/engram/mcp.sock",
         &[
             (
                 "write_memory",
@@ -245,7 +291,13 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
         String::new(),
     );
 
-    for name in ["AGENTS.local.md", "CLAUDE.local.md", ".claude", ".memory"] {
+    for name in [
+        "AGENTS.local.md",
+        "CLAUDE.local.md",
+        ".claude",
+        ".memory",
+        ".mcp.json",
+    ] {
         let _ = Command::new("chflags")
             .args(["-h", "nouchg", name])
             .current_dir(&checkout)
@@ -304,7 +356,13 @@ fn a_slow_save_at_the_end_doesnt_block_session_starts() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     ending.join().unwrap();
-    for name in ["AGENTS.local.md", "CLAUDE.local.md", ".claude", ".memory"] {
+    for name in [
+        "AGENTS.local.md",
+        "CLAUDE.local.md",
+        ".claude",
+        ".memory",
+        ".mcp.json",
+    ] {
         let _ = Command::new("chflags")
             .args(["-h", "nouchg", name])
             .current_dir(&checkout)

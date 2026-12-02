@@ -282,14 +282,46 @@ impl Engram {
         args
     }
 
-    /// What an agent's container gets: the socket, and [`Engram::link_mounts`].
-    pub fn agent_args(&self, project: &Project) -> Vec<String> {
+    /// What an agent's container gets: the socket, [`Engram::link_mounts`], and at engram's
+    /// command path a command of agent-run's ([`Engram::command`], written into `dir` on the
+    /// host), so the package's MCP configurations start engram's server in the container too.
+    pub fn agent_args(&self, project: &Project, dir: &Path) -> Result<Vec<String>, String> {
+        let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+        fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        let file = dir.join("engram");
+        // In place: the VM's file share shows a renamed file as missing for seconds.
+        if fs::read_to_string(&file).ok().as_deref() != Some(self.command().as_str()) {
+            fs::write(&file, self.command()).map_err(|e| io(&file, e))?;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).map_err(|e| io(&file, e))?;
         let mut args = vec![
             "-v".into(),
             format!("{}:{SOCKET_DIR}:z", project.engram_volume()),
         ];
         args.extend(self.link_mounts());
-        args
+        args.extend([
+            "-v".into(),
+            format!("{}:{}:ro,z", file.display(), self.cli().display()),
+        ]);
+        Ok(args)
+    }
+
+    /// engram's command as agents' containers have it: `engram mcp --package <this package>`
+    /// reaches the session's engram service, as the session's own `engram` server does;
+    /// anything else is refused, since engram's CLI runs on the host. The package path has no
+    /// quote ([`Engram::resolve`] refuses one).
+    fn command(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+             # engram in agent-run's containers: its MCP server through the project's engram service.\n\
+             if [ \"$#\" -eq 3 ] && [ \"$1\" = mcp ] && [ \"$2\" = --package ] && [ \"$3\" = '{package}' ]; then\n\
+             \x20   exec socat - UNIX-CONNECT:{SOCKET_DIR}/mcp.sock\n\
+             fi\n\
+             echo \"engram: only 'engram mcp --package {package}' works here, through agent-run's engram service; engram's CLI runs on the host\" >&2\n\
+             exit 1\n",
+            package = self.package.display()
+        )
     }
 
     /// What the package's links resolve to (`engram link-targets`), read-only at their host
@@ -470,10 +502,34 @@ mod tests {
             )
         );
         let project = Project::new(&podman::Namespace::default(), Path::new("/x/app"));
-        let args = engram.agent_args(&project).join(" ");
+        let dir = root.parent().unwrap().join("command");
+        let args = engram.agent_args(&project, &dir).unwrap().join(" ");
         assert!(
             args.contains(&links) && !links.contains(SOCKET_DIR),
             "agents get the socket and the links, builds only the links: {args}"
+        );
+        // engram's command path runs agent-run's command: the package's server, nothing else.
+        let command = dir.join("engram");
+        let cli = root.join("engram-core/bin/engram");
+        assert!(
+            args.contains(&format!("{}:{}:ro,z", command.display(), cli.display())),
+            "{args}"
+        );
+        let package = root.join("projects/app").display().to_string();
+        for refused in [
+            vec!["save", "--package", package.as_str(), "--message", "x"],
+            vec!["mcp", "--package", "/elsewhere/projects/app"],
+            vec!["link-targets", "--package", package.as_str()],
+        ] {
+            let out = Command::new(&command).args(&refused).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{refused:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("runs on the host"));
+        }
+        let text = fs::read_to_string(&command).unwrap();
+        assert!(
+            text.contains(&format!("= '{package}' ]; then"))
+                && text.contains(&format!("exec socat - UNIX-CONNECT:{SOCKET_DIR}/mcp.sock")),
+            "{text}"
         );
         assert!(
             Engram::resolve(&root.join("app"))
