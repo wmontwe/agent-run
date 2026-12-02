@@ -30,11 +30,11 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/builds` | The build container: volumes, settings, Podman arguments |
 | `crates/vision` | A session's display and browser in the build container, and its MCP entry |
 | `crates/engram` | A project's engram service: its container, socket, the agent's read-only mounts, the save on the host |
-| `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run` and their shared server in the build container (Linux, static) |
+| `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run`, `mise-run` and their shared server in the build container (Linux, static) |
 | `crates/agent` | The launcher: runs the steps in order and prints progress. `services.rs` wires the shared services |
 | `bin/agent` | Builds and runs the launcher |
-| `image/` | The agent image (`Containerfile`, built with the gate, `gradle-run`, `cargo-run` and `kotlin-run`) |
-| `build-image/` | The build image: JDKs, Rust/rustfmt/Clippy, the gate, `gradle-run-server`, the init scripts, each session's display and browser (`agent-run-display`, `browser-mcp`) |
+| `image/` | The agent image (`Containerfile`, built with the gate, `gradle-run`, `cargo-run`, `kotlin-run` and `mise-run`) |
+| `build-image/` | The build image: JDKs, Rust/rustfmt/Clippy, mise, the gate, `gradle-run-server`, the init scripts, each session's display and browser (`agent-run-display`, `browser-mcp`) |
 | `agents/<agent>/` | The agent CLI's pinned `package.json` and `package-lock.json` |
 | `proxy/` | The Squid, GitHub relay (`github-relay/`) and mirror (`mirror/`) images |
 | `docs/` | Architecture, threat model and security guarantees |
@@ -109,7 +109,8 @@ suites as verification gaps.
   Gradle wrapper from, `kotlin` needs `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM`, a 0.14.0
   or newer `kotlin` wrapper to copy, and `agents` builds the Codex, Gemini and Pi images. The engram tests
   copy engram-core with its built jars. `rust` tests `cargo-run` with an offline disposable
-  project and host-target sentinels; it needs no Gradle wrapper fixture.
+  project and host-target sentinels; it needs no Gradle wrapper fixture. `mise` installs a locked
+  tool through the mirror with `mise-run` (the internet).
   `cli` runs the public `agent` command, `rollback`
   injects failures after each start step (`AGENT_RUN_FAIL_AFTER`, in that test binary only)
   (`AGENT_RUN_TEST_ENGRAM_CORE`). `podman`, `vision` and `engram` use the build image.

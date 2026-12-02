@@ -1,5 +1,5 @@
 # One image per agent: the agent's CLI, the tools it works with,
-# gradle-run, cargo-run and kotlin-run, scrot and xwininfo for the session's display, and the gate as entrypoint. No
+# gradle-run, cargo-run, kotlin-run and mise-run, scrot and xwininfo for the session's display, and the gate as entrypoint. No
 # Java, Gradle, display or browser: those run in the build container. Build from the repository root:
 #   podman build --build-arg AGENT=claude -t localhost/agent-run-claude \
 #       -f image/Containerfile --ignorefile image/Containerfile.ignore .
@@ -9,8 +9,8 @@ FROM docker.io/library/rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release --locked -p gate -p buildrun --bin agent-run-gate --bin gradle-run --bin cargo-run --bin kotlin-run \
-    && cp target/release/agent-run-gate target/release/gradle-run target/release/cargo-run target/release/kotlin-run /
+RUN cargo build --release --locked -p gate -p buildrun --bin agent-run-gate --bin gradle-run --bin cargo-run --bin kotlin-run --bin mise-run \
+    && cp target/release/agent-run-gate target/release/gradle-run target/release/cargo-run target/release/kotlin-run target/release/mise-run /
 
 # Pinned by digest (the multi-arch index), so a rebuild never picks up a changed base.
 FROM docker.io/library/node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1
@@ -37,7 +37,7 @@ RUN cd /opt/agent \
     fi \
     && npm cache clean --force
 
-COPY --from=gate --chmod=755 /agent-run-gate /gradle-run /cargo-run /kotlin-run /usr/local/bin/
+COPY --from=gate --chmod=755 /agent-run-gate /gradle-run /cargo-run /kotlin-run /mise-run /usr/local/bin/
 ENV PATH=/opt/agent/node_modules/.bin:$PATH \
     BROWSER=echo
 USER node

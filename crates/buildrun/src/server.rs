@@ -1,7 +1,7 @@
 //! The build container's side: one server per project, at most `max_concurrent` builds at
 //! once, each with the container's fixed build settings plus request arguments.
 
-use crate::{Frame, Request, Tool, cargo, kotlin, read_request, wrapper, write_frame};
+use crate::{Frame, Request, Tool, cargo, kotlin, mise, read_request, wrapper, write_frame};
 use std::io::{BufReader, Read};
 use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
@@ -257,7 +257,7 @@ fn run(
     let (workspace, cwd) = checked_cwd(&config.workspace, Path::new(&request.cwd))?;
     let root = match request.tool {
         Tool::Gradle => wrapper_root(&workspace, &cwd)?,
-        Tool::Cargo => workspace.clone(),
+        Tool::Cargo | Tool::Mise => workspace.clone(),
         Tool::Kotlin => kotlin::wrapper_root(&workspace, &cwd)?,
     };
     let Some(_slot) = queue.enter(cancelled, |running| {
@@ -319,6 +319,7 @@ fn run(
                     c
                 }
                 Tool::Cargo => Command::new("/opt/cargo/bin/cargo"),
+                Tool::Mise => Command::new(mise::MISE),
                 Tool::Kotlin => unreachable!("Kotlin command prepared above"),
             },
         }
@@ -328,6 +329,14 @@ fn run(
             command.envs(config.environment());
         }
         Tool::Cargo => cargo::configure(&mut command, &workspace, &config.build_state, &cwd),
+        Tool::Mise => mise::configure(
+            &mut command,
+            &workspace,
+            &config.build_state,
+            &config.mirror,
+            &config.mirror_remotes,
+            config.mirror_ca.as_deref(),
+        ),
         Tool::Kotlin => {}
     }
     command

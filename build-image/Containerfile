@@ -58,6 +58,19 @@ RUN set -eu; \
     ./rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.99.1 --component rustfmt --component clippy; \
     chmod -R a+rX /opt/cargo /opt/rustup; \
     rm -rf /tmp/rust-bootstrap
+# mise, for `mise-run`: the projects' locked tools (crates/buildrun/src/mise.rs). Pinned with
+# the release's checksums.
+RUN set -eu; \
+    version=2026.11.15; \
+    case "$(uname -m)" in \
+        aarch64) arch=arm64; sum=db26d03190c2b49d6f625f95dce2ce637f534fb50b4aff2ad8432cce6ae3d411 ;; \
+        x86_64) arch=x64; sum=e73c31d180fce11e0852f354f112b1b0d7412f666d725fe3fbb39d1dfb147676 ;; \
+        *) exit 1 ;; \
+    esac; \
+    curl --proto '=https' --tlsv1.2 -fsSLo /usr/local/bin/mise \
+        "https://github.com/jdx/mise/releases/download/v$version/mise-v$version-linux-$arch"; \
+    echo "$sum  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 755 /usr/local/bin/mise
 COPY --from=jdk11 /opt/java/openjdk /opt/jdk/11
 COPY --from=jdk17 /opt/java/openjdk /opt/jdk/17
 COPY --from=jdk21 /opt/java/openjdk /opt/jdk/21

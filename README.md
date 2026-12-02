@@ -264,7 +264,8 @@ The build uses the project's shared build container, not the host Gradle install
 The image provides JDKs 11, 17, 21, and 25. Dependencies and Gradle distributions come
 through the configured mirror, and so do Robolectric's Android jars (from the remote for Maven
 Central). See [Gradle configuration](docs/configuration.md#gradle-dependencies).
-Project-declared mise tools are not installed.
+Tools a project declares with mise run there too: `mise-run install`, then
+`mise-run exec -- <command>`. See [mise tools](docs/configuration.md#mise-tools).
 
 - Build state is stored under `/build-state`, separately from host build folders/caches.
 - All agent types and sessions on the same checkout share container build state and caches.
@@ -411,7 +412,7 @@ agent is editing.
 | A request or login is denied | Run `agent denied` and `agent policy show` on the host in the project. Add only the destination you intend to permit. |
 | IntelliJ reload check fails | Turn off Settings > Build Tools > "Reload project after changes in the build scripts". Masking `.idea` does not disable host reloads. |
 | Gradle dependencies are unavailable | Add the project's repositories to `mirror.remotes`, then run `agent restart` before relaunching. This ends its active sessions. Arbitrary repository URLs are not automatically allowed. |
-| A required JDK/tool is unavailable | Check the image's tools. Extend the image rather than expecting project mise configuration to install them. |
+| A required JDK/tool is unavailable | Check the image's tools, or declare the tool with mise (locked for linux-arm64, with a mirror remote for its download host) and use `mise-run`. |
 | Android SDK packages cannot install | Check the host SDK path and accepted licenses, then start another session to refresh copied licenses. |
 | engram fails to start/save | Check host installation, package path, built MCP server, immutable links, and host signing setup. |
 | Workspace rules changed or an image is stale | Finish work, then run `agent restart`. This ends the project's sessions. |

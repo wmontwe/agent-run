@@ -237,6 +237,9 @@ pub fn prepare(
                     if engram.is_some() && !cli.reads_claude_local() {
                         instructions_extra.push(engram::Engram::INSTRUCTIONS);
                     }
+                    if builds::uses_mise(checkout) {
+                        instructions_extra.push(builds::MISE_INSTRUCTIONS);
+                    }
                     extra.extend([
                         "--label".into(),
                         format!("{}={agent}", services::AGENT_LABEL),

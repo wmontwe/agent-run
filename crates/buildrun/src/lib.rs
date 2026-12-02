@@ -1,7 +1,7 @@
 //! Agents run builds in the project's build container, on the pod's `localhost`.
 //!
-//! The protocol is line-based. The client sends a versioned `gradle-run`, `cargo-run` or
-//! `kotlin-run` greeting, then `cwd`, `display` and
+//! The protocol is line-based. The client sends a versioned `gradle-run`, `cargo-run`,
+//! `kotlin-run` or `mise-run` greeting, then `cwd`, `display` and
 //! `arg` fields (`key\tvalue`, values escaped), then `run`. The server answers with frames:
 //! `out <n>` or `err <n>` followed by n bytes, and finally `exit <code>`. A client that
 //! disconnects cancels its build.
@@ -9,6 +9,7 @@
 mod cargo;
 pub mod client;
 pub mod kotlin;
+mod mise;
 pub mod server;
 pub mod trust;
 pub mod wrapper;
@@ -24,6 +25,7 @@ pub enum Tool {
     Gradle,
     Cargo,
     Kotlin,
+    Mise,
 }
 
 impl Tool {
@@ -32,6 +34,7 @@ impl Tool {
             Self::Gradle => "gradle-run",
             Self::Cargo => "cargo-run",
             Self::Kotlin => "kotlin-run",
+            Self::Mise => "mise-run",
         }
     }
 
@@ -40,6 +43,7 @@ impl Tool {
             Self::Gradle => "gradle-run 1",
             Self::Cargo => "cargo-run 1",
             Self::Kotlin => "kotlin-run 1",
+            Self::Mise => "mise-run 1",
         }
     }
 }
@@ -93,6 +97,7 @@ pub fn read_request(input: &mut impl BufRead) -> io::Result<Request> {
         "gradle-run 1" => Tool::Gradle,
         "cargo-run 1" => Tool::Cargo,
         "kotlin-run 1" => Tool::Kotlin,
+        "mise-run 1" => Tool::Mise,
         other => return Err(invalid(format!("unsupported build request: {other:?}"))),
     };
     let mut request = Request {
@@ -247,6 +252,20 @@ mod tests {
         assert!(wire.starts_with(b"kotlin-run 1\n"));
         assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
         assert!(read_request(&mut b"kotlin-run 2\nrun\n".as_slice()).is_err());
+    }
+
+    #[test]
+    fn mise_requests_are_their_own() {
+        let request = Request {
+            tool: Tool::Mise,
+            cwd: "/work/project".into(),
+            display: None,
+            args: vec!["exec".into(), "--".into(), "rg".into(), "--version".into()],
+        };
+        let mut wire = Vec::new();
+        write_request(&mut wire, &request).unwrap();
+        assert!(wire.starts_with(b"mise-run 1\n"));
+        assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
     }
 
     #[test]

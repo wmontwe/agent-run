@@ -49,6 +49,29 @@ pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle 
      `kotlin-run run` holds a build slot until it exits; Compose MCP's bidirectional stdio \
      server is not supported through this foreground build bridge.";
 
+/// Added for a checkout with a mise configuration ([`uses_mise`]): its tools run in the build
+/// container too.
+pub const MISE_INSTRUCTIONS: &str = "This project declares tools with mise. They run in the \
+     build container: `mise-run install`, then `mise-run exec -- <command>` (or \
+     `mise-run run <task>`); not `mise` here. Installs are locked: mise.lock must cover linux-arm64 \
+     (`mise lock --platform linux-arm64` on the host). Downloads come through the mirror; a tool \
+     whose download host has no mirror remote fails (report it, don't work around it).";
+
+/// Whether the checkout has a mise configuration in one of the places mise reads a project's:
+/// only then are agents told about `mise-run`, which works either way.
+pub fn uses_mise(checkout: &Path) -> bool {
+    [
+        "mise.toml",
+        ".mise.toml",
+        "mise/config.toml",
+        ".mise/config.toml",
+        ".config/mise.toml",
+        ".config/mise/config.toml",
+    ]
+    .iter()
+    .any(|f| checkout.join(f).is_file())
+}
+
 /// The JVM's proxy settings; Java ignores the proxy variables. The mirror is reached directly
 /// (the Android SDK library ignores `nonProxyHosts`; the proxy passes its reads).
 const JAVA_PROXY: &str = "-Dhttp.proxyHost=proxy -Dhttp.proxyPort=3128 -Dhttps.proxyHost=proxy -Dhttps.proxyPort=3128 \
@@ -449,6 +472,17 @@ mod tests {
             ])),
             ""
         );
+    }
+
+    #[test]
+    fn agents_hear_of_mise_only_where_the_project_uses_it() {
+        let dir = std::env::temp_dir().join(format!("builds-mise-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".config")).unwrap();
+        assert!(!uses_mise(&dir));
+        fs::write(dir.join(".config/mise.toml"), "[tools]\n").unwrap();
+        assert!(uses_mise(&dir));
+        assert!(!INSTRUCTIONS.contains("mise") && MISE_INSTRUCTIONS.contains("mise-run install"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -235,6 +235,27 @@ supports SDK package downloads.
 Configure project dependencies here rather than granting their Maven hosts directly to
 every agent. Host builds continue using their own configuration and caches.
 
+## mise tools
+
+`mise-run` runs mise in the build container for projects with a `mise.toml`. Agents are told
+about it only when the checkout has a mise configuration when the session starts. Installs are
+locked: versions, download addresses and checksums come from `mise.lock`, which must cover
+Linux on arm64 (`mise lock --platform linux-arm64` on your Mac, committed with the project).
+mise checks every download against the locked checksum.
+
+Downloads come through the mirror: each request for a remote's URL goes to that remote on the
+mirror. Add a remote for each tool's download host, for example:
+
+```toml
+[mirror.remotes]
+adoptium = "https://github.com/adoptium"                              # Java (Temurin)
+ripgrep = "https://github.com/BurntSushi/ripgrep/releases/download"   # one GitHub project's releases
+```
+
+Prefer a project's release folder over all of `github.com`. A tool without a remote fails to
+download; `builds.allow` doesn't help, since GitHub stays closed to builds. Plugins that run
+their own download commands (asdf scripts) aren't redirected and fail the same way.
+
 ## Rust dependencies
 
 Cargo does not use the Maven/Gradle dependency mirror. To fetch public crates, merge these

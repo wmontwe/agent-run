@@ -19,10 +19,15 @@ name = "kotlin-run"
 path = "src/bin/kotlin-run.rs"
 
 [[bin]]
+name = "mise-run"
+path = "src/bin/mise-run.rs"
+
+[[bin]]
 name = "gradle-run-server"
 path = "src/bin/gradle-run-server.rs"
 
 [dependencies]
 md-5.workspace = true
 rustix = { version = "1.1.6", features = ["process"] }
+serde_json.workspace = true
 sha2.workspace = true

@@ -188,6 +188,13 @@ Temurin 25; `JAVA_HOME` is Temurin 21, used without a download when it matches.
 Kotlin/Native has no Linux arm64 compiler, so iOS targets don't build in the container. The
 foreground protocol closes stdin and is not a Compose MCP transport.
 
+`mise-run` runs the image's mise for a project's `mise.toml`, locked only (`MISE_LOCKED`):
+versions, addresses and checksums come from `mise.lock`, and mise checks each download against
+it. mise's HTTP client sends each request for a policy remote's URL to that remote on the mirror
+(`MISE_URL_REPLACEMENTS`); anything else goes to the build proxy, which refuses hosts outside
+the build allowlist. GitHub never joins that list. Plugin scripts and the commands they run
+bypass mise's client and aren't redirected. mise's data, cache and state live in the build state.
+
 Redirect build outputs, project caches and Kotlin state into container-owned storage.
 Keep safety-net submounts for writes occurring before redirection. Gradle home and Android
 SDK use separate project volumes. Agents read build results. Builds write them. Host
