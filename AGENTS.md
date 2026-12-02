@@ -81,7 +81,8 @@ offline Rust compile/test/fmt/Clippy, Playwright/Chromium rendering and infrastr
 Before accepting a release or dependency update, run the ignored Podman suites above on
 macOS Apple Silicon with rootless krunkit/libkrun. Use disposable checkouts, scratch state
 and isolated namespaces, never personal credentials or the real `~/.agent-run`. Explicitly
-set `AGENT_RUN_TEST_ENGRAM_CORE` to a disposable, built fixture and
+set `AGENT_RUN_TEST_ENGRAM_CORE` to a disposable engram-core with its CLI and MCP jars built and
+an executable `bin/engram`, and
 `AGENT_RUN_TEST_WRAPPER_FROM` to a disposable checkout containing a Gradle wrapper, and
 `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM` to a Kotlin Toolchain `kotlin` wrapper pinning 0.14.0 or
 newer, before running. Use these explicit paths instead of the engram tests' personal-directory defaults.
@@ -107,7 +108,7 @@ suites as verification gaps.
   they're missing. `builds` also needs `AGENT_RUN_TEST_WRAPPER_FROM`, a checkout to copy a
   Gradle wrapper from, `kotlin` needs `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM`, a 0.14.0
   or newer `kotlin` wrapper to copy, and `agents` builds the Codex, Gemini and Pi images. The engram tests
-  copy engram-core with its built server. `rust` tests `cargo-run` with an offline disposable
+  copy engram-core with its built jars. `rust` tests `cargo-run` with an offline disposable
   project and host-target sentinels; it needs no Gradle wrapper fixture.
   `cli` runs the public `agent` command, `rollback`
   injects failures after each start step (`AGENT_RUN_FAIL_AFTER`, in that test binary only)

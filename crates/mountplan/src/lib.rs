@@ -207,7 +207,8 @@ fn check_no_symlinks(checkout: &Path, relative: &str) -> Result<(), PlanError> {
 
 /// Podman's `--mount` splits on commas and `-v` on colons; the text form on tabs and
 /// newlines. Paths with them are refused rather than escaped.
-fn check_chars(path: &str) -> Result<(), PlanError> {
+/// Refuses a path Podman's arguments can't carry safely (`,` `:` tabs, newlines).
+pub fn check_chars(path: &str) -> Result<(), PlanError> {
     match path
         .chars()
         .find(|c| matches!(c, ',' | ':' | '\t' | '\n' | '\r'))

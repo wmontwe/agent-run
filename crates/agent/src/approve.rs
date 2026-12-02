@@ -232,8 +232,8 @@ pub fn show(folder: &Path, paths: &Paths) -> Result<(), String> {
 }
 
 /// `agent engram [PACKAGE | --off]`: shows, declares or removes the project's engram package.
-/// A package is checked as a session start checks it (engram-core, its built server, the
-/// checkout's locked links) before the policy names it.
+/// A package is checked as a session start checks it (engram-core's command and what the
+/// package's links resolve to, the checkout's locked links) before the policy names it.
 pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Result<(), String> {
     let podman = Podman::default();
     let project = project(&podman, paths, folder)?;

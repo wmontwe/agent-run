@@ -1,6 +1,6 @@
 //! The engram service on its own: engram's server behind the
 //! socket, its tools, no network, and the host's save with summary and body. On a scratch engram
-//! repository with a copy of engram-core and its built server (`AGENT_RUN_TEST_ENGRAM_CORE`,
+//! repository with a copy of engram-core and its built jars (`AGENT_RUN_TEST_ENGRAM_CORE`,
 //! default `~/Projects/MZLA/engram-work/engram-core`). Needs the Podman machine and
 //! `localhost/agent-run-build`. Run with `cargo test -p engram -- --ignored`.
 
@@ -115,7 +115,7 @@ impl Drop for Cleanup {
 }
 
 #[test]
-#[ignore = "needs the Podman machine and engram-core's built server"]
+#[ignore = "needs the Podman machine and engram-core's built jars"]
 fn the_service_serves_the_tools_and_the_host_commits_its_saves() {
     let podman = Podman::default();
     let base = fs::canonicalize(std::env::temp_dir())

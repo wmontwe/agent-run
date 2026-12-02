@@ -368,7 +368,8 @@ agent engram                         # shows the declared package, or the one th
 agent engram --off                   # removes the declaration
 ```
 
-`agent engram PACKAGE` refuses a package without engram-core and its built server, and a
+`agent engram PACKAGE` refuses a package without engram-core's `bin/engram` (and a built CLI,
+which lists what the package's links resolve to), and a
 checkout whose links are missing, unlocked or lead elsewhere. It writes the same entry you
 can write by hand, keeping the policy's comments and layout:
 

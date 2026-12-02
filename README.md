@@ -364,8 +364,8 @@ Sessions in the same project share a pod network and can access each other's dis
 engram must already be installed and configured for the project **on the host**.
 agent-run does not activate it or replace your project's `.claude` setup.
 
-Build engram's server with `./gradlew installDist` in `engram-core/mcp-server`, then declare
-the project's package from its checkout with `agent engram <package>`, which checks it and
+Build engram's CLI and MCP server on the host, as engram's README describes (agent-run runs
+them, it doesn't build them), then declare the project's package from its checkout with `agent engram <package>`, which checks it and
 writes the [policy](docs/configuration.md#engram) entry. `agent engram --off` removes it.
 
 Agents receive instructions and skills read-only and update context through engram's MCP

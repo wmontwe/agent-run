@@ -7,5 +7,6 @@ publish.workspace = true
 description = "A project's engram service: engram's MCP server outside the pod, reached over a socket."
 
 [dependencies]
+mountplan = { path = "../mountplan" }
 pod = { path = "../pod" }
 podman = { path = "../podman" }

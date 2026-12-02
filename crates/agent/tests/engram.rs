@@ -1,7 +1,7 @@
 //! A project's engram service in a real session: the checkout's
 //! links resolve read-only, and the session commits a requested save on the host while it runs.
 //! The service and its tools on their own: `crates/engram/tests/podman.rs`. On a scratch engram repository with a copy of engram-core and its built
-//! server (`AGENT_RUN_TEST_ENGRAM_CORE`, default `~/Projects/MZLA/engram-work/engram-core`).
+//! jars (`AGENT_RUN_TEST_ENGRAM_CORE`, default `~/Projects/MZLA/engram-work/engram-core`).
 //! Needs the Podman machine. Run with `cargo test -p agent --test engram -- --ignored`.
 
 mod common;
@@ -79,7 +79,7 @@ fn mcp(container: &str, calls: &[(&str, &str)]) -> String {
     text(&child.wait_with_output().unwrap())
 }
 
-/// A scratch engram repository with project `app` (a copy of engram-core and its built server)
+/// A scratch engram repository with project `app` (a copy of engram-core and its built jars)
 /// and a checkout linked to it the way engram links one, locked. Returns base, repository,
 /// checkout and package.
 fn fixture(
@@ -143,7 +143,7 @@ fn fixture(
 }
 
 #[test]
-#[ignore = "needs the Podman machine and engram-core's built server"]
+#[ignore = "needs the Podman machine and engram-core's built jars"]
 fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
     let (base, repo, checkout, package) = fixture("engram");
     let scratch = common::Scratch::new("engram");
@@ -256,13 +256,21 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
 }
 
 #[test]
-#[ignore = "needs the Podman machine and engram-core's built server"]
+#[ignore = "needs the Podman machine and engram-core's built jars"]
 fn a_slow_save_at_the_end_doesnt_block_session_starts() {
     let (base, repo, checkout, package) = fixture("engram-slow");
-    // A save that hangs, as one waiting for a passphrase would.
+    // A save that hangs, as one waiting for a passphrase would; engram's other commands run.
     let save = repo.join("engram-core/bin/engram");
-    let _ = fs::remove_file(&save);
-    fs::write(&save, "#!/bin/sh\nsleep 20\n").unwrap();
+    let real = repo.join("engram-core/bin/engram-real");
+    fs::rename(&save, &real).unwrap();
+    fs::write(
+        &save,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = save ] && exec sleep 20\nexec bash {} \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&save, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let scratch = common::Scratch::new("engram-slow");
     scratch.policy(&format!(

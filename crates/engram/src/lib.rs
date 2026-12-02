@@ -3,30 +3,37 @@
 //! (engram-core read-only) and never the checkout; agents reach it through `socat` over a socket
 //! volume. Saves are recorded there and committed on the host when the session ends, signed by
 //! the user.
+//!
+//! agent-run knows only engram's fixed commands (`engram-core/bin/engram`): `mcp`, `link-targets`
+//! and `save`, each with `--package`. How engram builds, lays out or starts its server is engram's.
 
 use pod::Project;
 use podman::{Object, Podman};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
 
 /// Where agents and the service find the socket.
 const SOCKET_DIR: &str = "/run/engram";
 const REQUESTS_DIR: &str = "/run/engram-requests";
-
-/// A project's engram package, its repository and the server that serves it.
+/// The build image's JDK 21: the service's Java for engram, which can't find one by itself there.
+const JAVA: &str = "/opt/jdk/21/bin/java";
+/// The command the service serves, so a service started with another one is noticed.
+const COMMAND_LABEL: &str = "agent-run.engram-command";
+/// A project's engram package, its repository and what its links resolve to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Engram {
     /// The engram repository (`engram-work`): the package's grandparent.
     pub repo: PathBuf,
     pub project: String,
     pub package: PathBuf,
+    /// What the package's links resolve to, from `engram link-targets`, checked.
+    targets: Vec<PathBuf>,
 }
 
 impl Engram {
     /// The engram setup for a package the policy declares, checked: the repository with
-    /// engram-core, and a distribution of the server that is newer than its sources.
+    /// engram-core's command, and the paths the package's links resolve to.
     pub fn resolve(package: &Path) -> Result<Engram, String> {
         let name = package
             .file_name()
@@ -52,10 +59,11 @@ impl Engram {
                 package.display()
             ));
         };
-        let engram = Engram {
+        let mut engram = Engram {
             repo,
             project: name.to_owned(),
             package: package.to_path_buf(),
+            targets: Vec::new(),
         };
         // engram's own test for its repository.
         if !engram.repo.join("AGENTS.md").is_file() {
@@ -70,8 +78,60 @@ impl Engram {
                 engram.repo.display()
             ));
         }
-        engram.check_distribution()?;
+        // The service's command line: socat splits it on whitespace and reads these itself.
+        for path in [engram.core(), engram.package.clone()] {
+            let text = path.display().to_string();
+            if let Some(c) = text
+                .chars()
+                .find(|c| c.is_whitespace() || ",:!'\"\\".contains(*c))
+            {
+                return Err(format!(
+                    "{text} contains {c:?}, which agent-run can't pass to the engram service; move it to a path without one"
+                ));
+            }
+        }
+        engram.targets = engram.link_targets()?;
         Ok(engram)
+    }
+
+    /// `engram link-targets`: each line an existing path inside the repository, which Podman's
+    /// arguments can carry; anything else is refused.
+    fn link_targets(&self) -> Result<Vec<PathBuf>, String> {
+        let output = Command::new(self.cli())
+            .args(["link-targets", "--package"])
+            .arg(&self.package)
+            .env("ENGRAM_ROOT", &self.repo)
+            .output()
+            .map_err(|e| format!("{}: {e}", self.cli().display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "engram link-targets for {} failed: {}",
+                self.package.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let repo =
+            fs::canonicalize(&self.repo).map_err(|e| format!("{}: {e}", self.repo.display()))?;
+        let mut targets = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let path = PathBuf::from(line);
+            let refuse = |why: &str| {
+                format!(
+                    "engram link-targets for {} printed {line:?}, {why}",
+                    self.package.display()
+                )
+            };
+            if !path.is_absolute() {
+                return Err(refuse("which isn't an absolute path"));
+            }
+            let real = fs::canonicalize(&path).map_err(|_| refuse("which doesn't exist"))?;
+            if !real.starts_with(&repo) {
+                return Err(refuse(&format!("which is outside {}", repo.display())));
+            }
+            mountplan::check_chars(line).map_err(|e| refuse(&e.to_string()))?;
+            targets.push(path);
+        }
+        Ok(targets)
     }
 
     fn core(&self) -> PathBuf {
@@ -80,29 +140,6 @@ impl Engram {
 
     fn cli(&self) -> PathBuf {
         self.core().join("bin/engram")
-    }
-
-    fn server(&self) -> PathBuf {
-        self.core()
-            .join("mcp-server/build/install/engram-mcp/bin/engram-mcp")
-    }
-
-    /// The service runs what engram built on the host; it has no network to build it.
-    fn check_distribution(&self) -> Result<(), String> {
-        let rebuild = format!(
-            "build it on the host: cd {} && ./gradlew installDist",
-            self.core().join("mcp-server").display()
-        );
-        let built = fs::metadata(self.server())
-            .and_then(|m| m.modified())
-            .map_err(|_| format!("engram's MCP server isn't built; {rebuild}"))?;
-        let newest = newest_source(&self.core().join("mcp-server"));
-        if newest.is_some_and(|source| source > built) {
-            return Err(format!(
-                "engram's MCP server is older than its sources; {rebuild}"
-            ));
-        }
-        Ok(())
     }
 
     /// Starts the project's service unless it runs. `requests` is the host folder where its
@@ -130,12 +167,16 @@ impl Engram {
                 == "true"
             {
                 // Replacing it would cut the project's other sessions off their engram.
+                let labels = podman.labels(Object::Container, &name).map_err(err)?;
+                if labels.get(COMMAND_LABEL) != Some(&self.serve()) {
+                    return Err("the engram service runs another engram command; run `agent restart` in this project".into());
+                }
                 if podman.image_differs(&name, image).map_err(err)? {
                     eprintln!(
                         "agent-run: note: the engram service runs an older build image; `agent restart` in the project uses the new one"
                     );
                 }
-                return Ok(());
+                return self.probe(podman, &name);
             }
             podman
                 .run(&["rm", "--force", "--time", "0", &name])
@@ -147,8 +188,31 @@ impl Engram {
         fs::create_dir_all(requests).map_err(|e| format!("{}: {e}", requests.display()))?;
         podman
             .run(&self.service_args(project, image, requests))
-            .map(|_| ())
-            .map_err(err)
+            .map_err(err)?;
+        self.probe(podman, &name)
+    }
+
+    /// Starts engram's server once in the service, without input: it exits at once when it can
+    /// serve, and otherwise says why (such as a server to build), before any agent connects.
+    fn probe(&self, podman: &Podman, container: &str) -> Result<(), String> {
+        let mut args = vec!["exec".to_owned(), container.to_owned()];
+        args.extend(self.serve().split(' ').map(str::to_owned));
+        podman.run(&args).map(|_| ()).map_err(|e| {
+            format!(
+                "engram's MCP server for {} doesn't start: {}",
+                self.package.display(),
+                e.message
+            )
+        })
+    }
+
+    /// The service's command: engram's server for the package.
+    fn serve(&self) -> String {
+        format!(
+            "{} mcp --package {}",
+            self.cli().display(),
+            self.package.display()
+        )
     }
 
     fn service_args(&self, project: &Project, image: &str, requests: &Path) -> Vec<String> {
@@ -156,7 +220,6 @@ impl Engram {
             self.repo.display().to_string(),
             self.core().display().to_string(),
         );
-        let serve = format!("EXEC:{} {},nofork", self.server().display(), self.project);
         let mut args: Vec<String> = [
             "run",
             "-d",
@@ -165,6 +228,8 @@ impl Engram {
             &project.engram_container(),
             "--label",
             &project.namespace.label(),
+            "--label",
+            &format!("{COMMAND_LABEL}={}", self.serve()),
         ]
         .map(String::from)
         .into();
@@ -203,6 +268,7 @@ impl Engram {
         for env in [
             format!("ENGRAM_ROOT={repo}"),
             format!("ENGRAM_SAVE_REQUESTS={REQUESTS_DIR}/requests"),
+            format!("ENGRAM_JAVA={JAVA}"),
             "HOME=/tmp".to_owned(),
         ] {
             args.extend(["-e".into(), env]);
@@ -211,7 +277,7 @@ impl Engram {
         // One server process per connection: each session has its own.
         args.extend([
             format!("UNIX-LISTEN:{SOCKET_DIR}/mcp.sock,fork,mode=600"),
-            serve,
+            format!("EXEC:{},nofork", self.serve()),
         ]);
         args
     }
@@ -226,65 +292,15 @@ impl Engram {
         args
     }
 
-    /// The package's instructions, skills and memory read-only at their host paths, so the
-    /// checkout's engram links resolve in every container that mounts the checkout (a dangling
-    /// link fails builds that read the checkout's files, such as Gradle's input snapshots).
+    /// What the package's links resolve to (`engram link-targets`), read-only at their host
+    /// paths, so the checkout's engram links resolve in every container that mounts the checkout
+    /// (a dangling link fails builds that read the checkout's files, such as Gradle's input
+    /// snapshots).
     pub fn link_mounts(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        let template = self.core().join("templates/CLAUDE.local.md");
-        // Every entry engram links into checkouts, for every agent; not .mcp.json, whose
-        // server is the host's.
-        let entries = [
-            ".agents",
-            ".air",
-            ".claude",
-            ".codex",
-            ".junie",
-            ".pi",
-            ".memory",
-            "AGENTS.md",
-        ]
-        .map(|e| self.package.join(e));
-        for path in entries.iter().chain([&template]).filter(|p| p.exists()) {
-            args.extend(["-v".into(), format!("{0}:{0}:ro,z", path.display())]);
-        }
-        // Skills linked from elsewhere in the engram repository (shared skills, engram-core's):
-        // their targets too, read-only, or the links would dangle in the container.
-        for target in self.linked_skills() {
-            args.extend(["-v".into(), format!("{0}:{0}:ro,z", target.display())]);
-        }
-        args
-    }
-
-    /// The targets of the package's skill links that lead outside the package but stay in the
-    /// engram repository; nothing else is followed.
-    fn linked_skills(&self) -> Vec<PathBuf> {
-        let (Ok(repo), Ok(package)) = (
-            fs::canonicalize(&self.repo),
-            fs::canonicalize(&self.package),
-        ) else {
-            return Vec::new();
-        };
-        let mut targets = Vec::new();
-        for tool in [".agents", ".air", ".claude", ".codex", ".junie", ".pi"] {
-            for entry in fs::read_dir(package.join(tool).join("skills"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
-                if let Ok(target) = fs::canonicalize(entry.path())
-                    && is_link
-                    && target.starts_with(&repo)
-                    && !target.starts_with(&package)
-                    && !targets.contains(&target)
-                {
-                    targets.push(target);
-                }
-            }
-        }
-        targets.sort();
-        targets
+        self.targets
+            .iter()
+            .flat_map(|t| ["-v".into(), format!("{0}:{0}:ro,z", t.display())])
+            .collect()
     }
 
     /// The bridge to the service, as the agent starts it (stdio): command and arguments.
@@ -400,93 +416,128 @@ fn unescape(line: &str) -> String {
     out
 }
 
-fn newest_source(folder: &Path) -> Option<SystemTime> {
-    let mut newest = None;
-    let mut folders = vec![folder.join("src"), folder.join("gradle")];
-    let files = ["build.gradle.kts", "settings.gradle.kts"].map(|f| folder.join(f));
-    let mut consider = |path: &Path| {
-        if let Ok(time) = fs::metadata(path).and_then(|m| m.modified()) {
-            newest = Some(newest.map_or(time, |n: SystemTime| n.max(time)));
-        }
-    };
-    files.iter().for_each(|f| consider(f));
-    while let Some(dir) = folders.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path)
-            } else {
-                consider(&path)
-            }
-        }
-    }
-    newest
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
-    fn repo(test: &str) -> PathBuf {
-        let root = std::env::temp_dir()
-            .join(format!("engram-test-{}-{test}", std::process::id()))
-            .join("engram-work");
-        let server = root.join("engram-core/mcp-server");
-        fs::create_dir_all(server.join("src")).unwrap();
-        fs::write(server.join("src/Main.kt"), "").unwrap();
+    /// A scratch engram repository with the package `app`, whose `bin/engram link-targets`
+    /// prints `targets` (the stand-in for engram's own).
+    fn repo(test: &str, targets: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("engram-test-{}-{test}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let root = fs::canonicalize(&base).unwrap().join("engram-work");
         fs::create_dir_all(root.join("engram-core/bin")).unwrap();
-        fs::write(root.join("engram-core/bin/engram"), "").unwrap();
         fs::create_dir_all(root.join("projects/app/.memory")).unwrap();
         fs::write(root.join("AGENTS.md"), "").unwrap();
         fs::write(root.join("projects/app/AGENTS.md"), "").unwrap();
+        let cli = root.join("engram-core/bin/engram");
+        fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\n[ \"$1 $2 $3\" = \"link-targets --package {}\" ] || exit 9\n{targets}\n",
+                root.join("projects/app").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
         root
     }
 
     #[test]
-    fn needs_a_package_in_projects_and_a_current_distribution() {
-        let root = repo("resolve");
-        assert!(
-            Engram::resolve(&root.join("projects/app"))
-                .unwrap_err()
-                .contains("isn't built")
+    fn mounts_what_engram_says_the_links_resolve_to() {
+        let root = repo("resolve", "");
+        let (memory, agents) = (
+            root.join("projects/app/.memory"),
+            root.join("projects/app/AGENTS.md"),
         );
-        let bin = root.join("engram-core/mcp-server/build/install/engram-mcp/bin");
-        fs::create_dir_all(&bin).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(bin.join("engram-mcp"), "").unwrap();
+        let root = repo(
+            "resolve",
+            &format!("echo {}\necho {}", memory.display(), agents.display()),
+        );
         let engram = Engram::resolve(&root.join("projects/app")).unwrap();
         assert_eq!(
             (engram.repo.clone(), engram.project.as_str()),
             (root.clone(), "app")
         );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(root.join("engram-core/mcp-server/src/Main.kt"), "changed").unwrap();
+        let links = engram.link_mounts().join(" ");
+        assert_eq!(
+            links,
+            format!(
+                "-v {0}:{0}:ro,z -v {1}:{1}:ro,z",
+                memory.display(),
+                agents.display()
+            )
+        );
+        let project = Project::new(&podman::Namespace::default(), Path::new("/x/app"));
+        let args = engram.agent_args(&project).join(" ");
         assert!(
-            Engram::resolve(&root.join("projects/app"))
-                .unwrap_err()
-                .contains("older than its sources")
+            args.contains(&links) && !links.contains(SOCKET_DIR),
+            "agents get the socket and the links, builds only the links: {args}"
         );
         assert!(
             Engram::resolve(&root.join("app"))
                 .unwrap_err()
                 .contains("projects/<project>")
         );
-        let project = Project::new(&podman::Namespace::default(), Path::new("/x/app"));
-        let args = engram.agent_args(&project).join(" ");
-        assert!(
-            args.contains(&format!(
-                "{0}:{0}:ro,z",
-                root.join("projects/app/.memory").display()
-            )),
-            "{args}"
-        );
-        assert!(!args.contains(".claude"), "only what exists");
-        let links = engram.link_mounts().join(" ");
-        assert!(
-            args.contains(&links) && !links.contains(SOCKET_DIR),
-            "builds get the links without the socket: {links}"
-        );
         let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_targets_it_cant_mount_safely() {
+        let outside = fs::canonicalize(std::env::temp_dir()).unwrap();
+        for (test, script, why) in [
+            ("rel", "echo projects/app", "isn't an absolute path"),
+            ("gone", "echo /nonexistent/engram", "doesn't exist"),
+            (
+                "outside",
+                &format!("echo {}", outside.display())[..],
+                "is outside",
+            ),
+            ("fails", "echo 'jar not built' >&2; exit 1", "jar not built"),
+        ] {
+            let root = repo(test, script);
+            let e = Engram::resolve(&root.join("projects/app")).unwrap_err();
+            assert!(e.contains(why), "{test}: {e}");
+            let _ = fs::remove_dir_all(root.parent().unwrap());
+        }
+        let root = repo("comma", "");
+        let odd = root.join("projects/app/a,b");
+        fs::create_dir_all(&odd).unwrap();
+        let root = repo("comma", &format!("echo '{}'", odd.display()));
+        let e = Engram::resolve(&root.join("projects/app")).unwrap_err();
+        assert!(e.contains("can't pass to Podman"), "{e}");
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn the_service_serves_engrams_own_command() {
+        let root = repo("service", "");
+        let engram = Engram::resolve(&root.join("projects/app")).unwrap();
+        let project = Project::new(&podman::Namespace::default(), Path::new("/x/app"));
+        let args = engram
+            .service_args(&project, "img", Path::new("/r"))
+            .join(" ");
+        let serve = format!(
+            "{} mcp --package {}",
+            root.join("engram-core/bin/engram").display(),
+            root.join("projects/app").display()
+        );
+        assert!(args.contains(&format!("EXEC:{serve},nofork")), "{args}");
+        assert!(args.contains(&format!("{COMMAND_LABEL}={serve}")), "{args}");
+        assert!(args.contains("ENGRAM_JAVA=/opt/jdk/21/bin/java"), "{args}");
+        assert!(args.contains("--network none"), "{args}");
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+        // socat reads the command line itself: paths with its separators are refused.
+        let base = std::env::temp_dir().join(format!("engram-test-{}-space", std::process::id()));
+        let spaced = base.join("my engram").join("projects/app");
+        fs::create_dir_all(&spaced).unwrap();
+        fs::write(base.join("my engram/AGENTS.md"), "").unwrap();
+        fs::create_dir_all(base.join("my engram/engram-core/bin")).unwrap();
+        fs::write(base.join("my engram/engram-core/bin/engram"), "").unwrap();
+        let e = Engram::resolve(&spaced).unwrap_err();
+        assert!(e.contains("can't pass to the engram service"), "{e}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -501,39 +552,9 @@ mod tests {
     }
 
     #[test]
-    fn linked_skills_outside_the_package_are_mounted_too() {
-        let root = repo("skills");
-        fs::create_dir_all(root.join(".agents/skills/shared")).unwrap();
-        fs::write(root.join(".agents/skills/shared/SKILL.md"), "").unwrap();
-        fs::create_dir_all(root.join("projects/app/.agents/skills")).unwrap();
-        std::os::unix::fs::symlink(
-            "../../../../.agents/skills/shared",
-            root.join("projects/app/.agents/skills/shared"),
-        )
-        .unwrap();
-        let engram = Engram {
-            repo: root.clone(),
-            project: "app".into(),
-            package: root.join("projects/app"),
-        };
-        let project = Project::new(&podman::Namespace::default(), Path::new("/x/app"));
-        let target = fs::canonicalize(root.join(".agents/skills/shared")).unwrap();
-        let args = engram.agent_args(&project).join(" ");
-        assert!(
-            args.contains(&format!("{0}:{0}:ro,z", target.display())),
-            "{args}"
-        );
-        let _ = fs::remove_dir_all(root.parent().unwrap());
-    }
-
-    #[test]
     fn saves_only_what_was_requested() {
-        let root = repo("save");
-        let engram = Engram {
-            repo: root.clone(),
-            project: "app".into(),
-            package: root.join("projects/app"),
-        };
+        let root = repo("save", "");
+        let engram = Engram::resolve(&root.join("projects/app")).unwrap();
         let requests = root.join("requests");
         fs::create_dir_all(&requests).unwrap();
         assert_eq!(engram.save(&requests).unwrap(), None);
