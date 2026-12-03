@@ -15,6 +15,11 @@
 //!                                   engram package in the policy
 //! agent denied               what this project's sessions were refused
 //! agent policy show          what the policy grants here
+//! agent cleanup [--unknown ID...]   remove what projects whose checkout is gone left behind
+//!                                   (volumes, state) and images rebuilds left; asks first
+//! agent cleanup --here       reset this project: its volumes and state; asks first
+//! agent uninstall [--all]    remove everything agent-run keeps in Podman and its state;
+//!                            --all also the configuration and the agents' homes; asks first
 //! ```
 //!
 //! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
@@ -25,6 +30,7 @@
 
 use agent::Paths;
 use agent::approve;
+use agent::cleanup;
 use agent::session;
 use approvals::Scope;
 use std::path::PathBuf;
@@ -43,6 +49,13 @@ fn main() -> ExitCode {
         ["restart"] => done(here().and_then(|c| session::restart(&c))),
         ["shutdown"] => done(paths().and_then(|p| session::shutdown(&p, false))),
         ["shutdown", "--force"] => done(paths().and_then(|p| session::shutdown(&p, true))),
+        ["cleanup"] => done(paths().and_then(|p| cleanup::cleanup(&p, &[]))),
+        ["cleanup", "--unknown", ref ids @ ..] if !ids.is_empty() => {
+            done(paths().and_then(|p| cleanup::cleanup(&p, ids)))
+        }
+        ["cleanup", "--here"] => done(here().and_then(|c| cleanup::reset(&paths()?, &c))),
+        ["uninstall"] => done(paths().and_then(|p| cleanup::uninstall(&p, false))),
+        ["uninstall", "--all"] => done(paths().and_then(|p| cleanup::uninstall(&p, true))),
         ["allow", "--github", repo, ref flags @ ..] => {
             done(here().and_then(|c| approve::allow_repo(&c, repo, repo_scope(flags)?, &paths()?)))
         }
@@ -76,7 +89,7 @@ fn main() -> ExitCode {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show",
+            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | uninstall [--all]",
             names.join("|")
         )),
     };

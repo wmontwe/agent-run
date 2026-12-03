@@ -355,6 +355,17 @@ impl Engram {
     /// are committed, so a request appended during a commit is never lost. A lock of its own
     /// keeps sessions of the project from committing the same request twice, without blocking
     /// session starts while a passphrase prompt waits.
+    /// Whether `requests` holds save requests not yet committed: removing it would lose them.
+    pub fn pending(requests: &Path) -> bool {
+        let all = fs::read(requests.join("requests")).unwrap_or_default();
+        let done: usize = fs::read_to_string(requests.join("done"))
+            .ok()
+            .and_then(|d| d.trim().parse().ok())
+            .unwrap_or(0)
+            .min(all.len());
+        commit_message(&String::from_utf8_lossy(&all[done..])).is_some()
+    }
+
     pub fn save(&self, requests: &Path) -> Result<Option<String>, String> {
         let lock_path = requests.join("save.lock");
         let lock =
@@ -615,5 +626,19 @@ mod tests {
         fs::create_dir_all(&requests).unwrap();
         assert_eq!(engram.save(&requests).unwrap(), None);
         let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn requests_past_done_are_pending() {
+        let dir = std::env::temp_dir().join(format!("engram-pending-{}", std::process::id()));
+        assert!(!Engram::pending(&dir), "no folder, nothing pending");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("requests"), "first\nsecond\n").unwrap();
+        assert!(Engram::pending(&dir));
+        fs::write(dir.join("done"), "6").unwrap();
+        assert!(Engram::pending(&dir));
+        fs::write(dir.join("done"), "13").unwrap();
+        assert!(!Engram::pending(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

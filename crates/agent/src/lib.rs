@@ -2,6 +2,7 @@
 //! the integration tests without a terminal. Each step's logic lives in its own crate.
 
 pub mod approve;
+pub mod cleanup;
 pub mod images;
 pub mod services;
 pub mod session;
@@ -14,6 +15,10 @@ use std::time::Instant;
 
 /// Where agent-run's configuration and state live, and the namespace of its Podman objects.
 pub struct Paths {
+    /// The user's configuration: the policy, the global instructions.
+    pub config: PathBuf,
+    /// What agent-run keeps: the agents' homes (logins), the knowledge folder.
+    pub data: PathBuf,
     pub policy: PathBuf,
     pub state: PathBuf,
     pub agent_home: PathBuf,
@@ -32,6 +37,8 @@ impl Paths {
     /// knowledge) in `data`, what it can recreate in `state`.
     fn split(config: &Path, data: &Path, state: &Path, agent: &str) -> Paths {
         Paths {
+            config: config.to_path_buf(),
+            data: data.to_path_buf(),
             policy: config.join("policy.toml"),
             instructions: config.join("instructions.md"),
             agent_home: data.join(agent).join("home"),
@@ -73,6 +80,21 @@ impl Paths {
             ));
         }
         policy::load(&self.policy, &home_dir()?).map_err(|e| e.to_string())
+    }
+
+    /// A project's engram save requests, committed on the host when a session ends.
+    pub fn engram_requests(&self, id: &str) -> PathBuf {
+        self.state.join("engram").join(id)
+    }
+
+    /// The command agents find at engram's path in a project's containers.
+    pub fn engram_command(&self, id: &str) -> PathBuf {
+        self.state.join("engram-command").join(id)
+    }
+
+    /// Which of the host's Android SDK licenses a project's SDK volume has.
+    pub fn licenses(&self, id: &str) -> PathBuf {
+        self.state.join(format!("{id}.licenses"))
     }
 }
 
@@ -125,6 +147,38 @@ impl Progress {
     pub fn total(&self) -> u128 {
         self.started.elapsed().as_millis()
     }
+}
+
+/// Asks a yes/no question at the terminal; `None` without one (scripts, tests), so the caller
+/// decides what that means. Ctrl-C ends the wait: the launcher records it instead of dying, and
+/// a read restarted after the signal would wait for Enter, so the answer is read on a thread.
+pub fn ask(question: &str) -> Result<Option<bool>, String> {
+    use std::io::{IsTerminal, Write};
+    use std::sync::mpsc;
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Ok(None);
+    }
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let (sender, answers) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut answer = String::new();
+        let _ = sender.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
+    });
+    let answer = loop {
+        if signals::stopped() {
+            eprintln!();
+            return Err(
+                "stopped while waiting for an answer: the launcher was told to stop".into(),
+            );
+        }
+        match answers.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(answer) => break answer.map_err(|e| format!("reading the answer: {e}"))?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break String::new(),
+        }
+    };
+    Ok(Some(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")))
 }
 
 pub fn home_dir() -> Result<PathBuf, String> {

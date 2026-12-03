@@ -18,6 +18,7 @@ sha2.workspace = true
 agents = { path = "../agents" }
 approvals = { path = "../approvals" }
 builds = { path = "../builds" }
+cleanup = { path = "../cleanup" }
 egress = { path = "../egress" }
 engram = { path = "../engram" }
 mirror = { path = "../mirror" }

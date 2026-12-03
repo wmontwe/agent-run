@@ -251,6 +251,36 @@ agent shutdown --force
 
 Persistent homes, policy, cache volumes and agent logins are retained.
 
+### Clean up or uninstall
+
+Build caches stay in Podman volumes after sessions end, per project, until removed:
+
+```sh
+agent cleanup
+```
+
+Lists, with sizes, the volumes and state of projects whose checkout no longer exists, and old
+images earlier builds left behind, then asks before removing them. It never touches a project
+whose pod runs or whose engram saves aren't committed yet. Volumes of projects used before
+agent-run recorded their checkouts are listed separately and removed only when you name them:
+`agent cleanup --unknown ID...`.
+
+```sh
+agent cleanup --here
+```
+
+Resets the current project after its sessions ended: its build state, Gradle home and SDK
+volumes and its state files. The next session builds them anew.
+
+```sh
+agent uninstall
+```
+
+Asks, then removes everything agent-run keeps in Podman (pods, volumes, images) and its state
+folder. It refuses while sessions run or engram saves aren't committed. Your configuration and
+the agents' homes stay; `agent uninstall --all` removes them too. The launcher itself is this
+repository: remove it and the `agent` link on your PATH by hand.
+
 ## Gradle builds
 
 Agents invoke this **inside their container**:

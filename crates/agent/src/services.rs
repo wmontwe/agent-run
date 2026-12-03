@@ -193,8 +193,8 @@ impl<'a> Services<'a> {
         build_identity_for_generation(paths, project, &build_generation(podman, project)?)
     }
 
-    pub fn forget_build(paths: &Paths, project: &Project) {
-        let _ = std::fs::remove_dir_all(paths.state.join("build-proxies").join(&project.id));
+    pub fn forget_build(paths: &Paths, id: &str) {
+        let _ = std::fs::remove_dir_all(paths.state.join("build-proxies").join(id));
     }
 
     /// Ends a session's identity.

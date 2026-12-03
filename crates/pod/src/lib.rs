@@ -377,6 +377,73 @@ pub fn lock_unless(state_dir: &Path, cancelled: impl Fn() -> bool) -> Result<Sta
     }
 }
 
+/// The suffixes of a project's volumes after its ID ([`Project::volumes`]).
+const VOLUME_SUFFIXES: [&str; 4] = ["-state", "-gradle", "-android", "-engram"];
+
+impl Project {
+    /// Every volume the project keeps across pods, whether it exists or not.
+    pub fn volumes(&self) -> Vec<String> {
+        VOLUME_SUFFIXES.iter().map(|s| self.name(s)).collect()
+    }
+}
+
+/// The ID of the project a volume of the namespace belongs to, from the volume's name; `None`
+/// for volumes that aren't a project's (the mirror's data).
+pub fn project_of_volume(namespace: &Namespace, volume: &str) -> Option<String> {
+    let rest = volume.strip_prefix(&namespace.name(""))?;
+    let id = VOLUME_SUFFIXES
+        .iter()
+        .find_map(|suffix| rest.strip_suffix(suffix))?;
+    // `<name>-<8 hex digits>`, as Project::new makes it.
+    let (name, hash) = id.rsplit_once('-')?;
+    (!name.is_empty() && hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| id.to_owned())
+}
+
+/// Records the project's checkout in the state folder: a volume names only the project's ID,
+/// and the pod (whose label names the checkout) is gone once its sessions end, so this is how
+/// cleanup tells that a checkout no longer exists. Written in place, and only when it differs.
+pub fn record(state_dir: &Path, project: &Project) -> Result<(), PodError> {
+    let dir = state_dir.join("projects");
+    fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+    let file = dir.join(&project.id);
+    let checkout = project.checkout.display().to_string();
+    if fs::read_to_string(&file).ok().as_deref() != Some(checkout.as_str()) {
+        fs::write(&file, checkout).map_err(|e| io(&file, e))?;
+    }
+    Ok(())
+}
+
+/// Every recorded project: its ID and checkout.
+pub fn recorded(state_dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut projects: Vec<(String, PathBuf)> = fs::read_dir(state_dir.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.to_owned();
+            let checkout = fs::read_to_string(entry.path()).ok()?;
+            Some((id, PathBuf::from(checkout.trim_end())))
+        })
+        .collect();
+    projects.sort();
+    projects
+}
+
+/// Removes what this crate keeps of a project in the state folder: its record and stored plan.
+pub fn forget(state_dir: &Path, id: &str) -> Result<(), PodError> {
+    for file in [
+        state_dir.join("projects").join(id),
+        state_dir.join(format!("{id}.plan")),
+    ] {
+        match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&file, e)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +481,43 @@ mod tests {
         ));
         drop(held);
         assert!(other.try_lock().is_ok());
+    }
+
+    #[test]
+    fn volumes_name_their_project() {
+        let ns = Namespace::default();
+        let project = Project::new(&ns, Path::new("/Users/me/Projects/my-state"));
+        assert_eq!(project.volumes().len(), 4);
+        for volume in project.volumes() {
+            assert_eq!(
+                project_of_volume(&ns, &volume).as_deref(),
+                Some(project.id.as_str())
+            );
+        }
+        assert_eq!(project_of_volume(&ns, &ns.name("mirror-data")), None);
+        assert_eq!(project_of_volume(&ns, "other-app-1a2b3c4d-state"), None);
+        assert_eq!(
+            project_of_volume(&Namespace::new("t"), &project.state_volume()),
+            None
+        );
+    }
+
+    #[test]
+    fn records_name_checkouts_until_forgotten() {
+        let dir = std::env::temp_dir().join(format!("pod-record-test-{}", std::process::id()));
+        let project = Project::new(&Namespace::default(), Path::new("/Users/me/Projects/app"));
+        assert!(recorded(&dir).is_empty());
+        record(&dir, &project).unwrap();
+        record(&dir, &project).unwrap();
+        fs::write(dir.join(format!("{}.plan", project.id)), "plan").unwrap();
+        assert_eq!(
+            recorded(&dir),
+            vec![(project.id.clone(), project.checkout.clone())]
+        );
+        forget(&dir, &project.id).unwrap();
+        assert!(recorded(&dir).is_empty());
+        assert!(!dir.join(format!("{}.plan", project.id)).exists());
+        forget(&dir, &project.id).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

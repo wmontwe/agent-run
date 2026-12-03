@@ -20,7 +20,7 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/mountplan` | The mount plan, its Podman arguments and hash, and the verification of a gated container |
 | `crates/gate` | The container entrypoint that holds the command until the mounts are verified (Linux, static) |
 | `crates/podman` | Podman process execution, shared-service lifecycle and object names |
-| `crates/pod` | A project pod's lifecycle, its names and the plan it started with |
+| `crates/pod` | A project pod's lifecycle, its names, the plan it started with and the record of its checkout |
 | `crates/egress` | The egress proxy's configuration, and the denials in its log |
 | `crates/approvals` | Approved destinations and GitHub repositories: what `allow` and `revoke` change, session approvals, policy edits; the engram declaration `agent engram` writes |
 | `crates/relay` | The GitHub relay's repository map |
@@ -30,6 +30,7 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/builds` | The build container: volumes, settings, Podman arguments |
 | `crates/vision` | A session's display and browser in the build container, and its MCP entry |
 | `crates/engram` | A project's engram service: its container, socket, the agent's read-only mounts, the save on the host |
+| `crates/cleanup` | What `agent cleanup` removes: projects whose recorded checkout is gone, from what exists |
 | `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run`, `mise-run` and their shared server in the build container (Linux, static) |
 | `crates/agent` | The launcher: runs the steps in order and prints progress. `services.rs` wires the shared services |
 | `bin/agent` | Builds and runs the launcher |

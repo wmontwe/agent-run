@@ -5,7 +5,7 @@ use podman::{Object, Podman};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const INPUTS: &str = "agent-run.inputs";
+pub const INPUTS: &str = "agent-run.inputs";
 
 struct Image<'a> {
     name: String,

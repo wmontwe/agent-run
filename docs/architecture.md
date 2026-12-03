@@ -55,7 +55,7 @@ storage to communicate with the host save process.
 | `mountplan` | Deterministic mount plan, identity/hash, Podman arguments and verification. |
 | `gate` | Hold the command until verified mounts are released. Announce attachment readiness. |
 | `podman` | Podman process execution, object namespace and shared-service lifecycle. |
-| `pod` | Project identity, internal network, pod, volumes and stored plan. |
+| `pod` | Project identity, internal network, pod, volumes, stored plan and the record of its checkout. |
 | `agents` | CLI-specific arguments, instructions and session MCP configuration. |
 | `sessions` | Agent-container preparation and arguments, independent of CLI conventions. |
 | `builds` / `buildrun` | Build-container state, typed Gradle/Cargo/Kotlin Toolchain backends and their shared request/queue/output protocol. |
@@ -63,6 +63,7 @@ storage to communicate with the host save process.
 | `egress` / `approvals` | Proxy rules, denials, session grants and persistent approval edits (destinations and relay repositories), and the user's engram package declaration. |
 | `relay` / `mirror` | Restricted GitHub API access and dependency repository configuration. |
 | `engram` | Separate context service, socket/mounts and requested host saves. |
+| `cleanup` | Which projects `agent cleanup` removes, from the volumes, records, running pods and pending saves that exist. |
 | `agent` | Composition, progress, public commands and lifecycle ownership. |
 
 Keep domain decisions in their owning modules. The launcher wires dependencies and
@@ -324,6 +325,10 @@ startup lock. Save summaries are printed when the session ends.
 - Preserve primary command status/errors while reporting cleanup failures separately.
 - Project restart ends its sessions. Infrastructure shutdown protects active sessions unless
   explicitly forced, remains namespace-scoped and preserves persistent data.
+- Persistent data is removed only by `agent cleanup` and `agent uninstall`, after the user
+  confirms at a terminal. A project counts as gone only when its recorded checkout no longer
+  exists (volumes name only its ID); projects without a record are removed only when named.
+  Neither removes a project whose pod runs or whose engram saves aren't committed.
 
 ## Accepted limitations
 

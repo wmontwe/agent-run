@@ -128,7 +128,7 @@ pub fn prepare(
         .engram
         .map(engram::Engram::resolve)
         .transpose()?;
-    let save_requests = paths.state.join("engram").join(&project.id);
+    let save_requests = paths.engram_requests(&project.id);
     let rules_hash = mountplan::rules_hash(
         &policy.workspace.mask,
         &policy.workspace.read_only,
@@ -145,6 +145,8 @@ pub fn prepare(
         // it (a start that fails must not leave a pod behind).
         let rest = (|| -> Result<_, String> {
             let plan = progress.step("pod", || {
+                // Before the pod: once its volumes exist, cleanup must know their checkout.
+                pod::record(&paths.state, &project).map_err(|e| e.to_string())?;
                 let setup = Setup { state_dir: &paths.state, helper_image: &image };
                 let (plan, ready) = pod::ensure(&podman, &project, fresh, &rules_hash, &setup).map_err(|e| e.to_string())?;
                 if let Ready::Reused { unprotected } = &ready
@@ -178,7 +180,7 @@ pub fn prepare(
                         .clone()
                         .or_else(|| std::env::var_os("ANDROID_HOME").map(PathBuf::from))
                         .or(Some(home.join("Library/Android/sdk"))),
-                    licenses_copied: &paths.state.join(format!("{}.licenses", project.id)),
+                    licenses_copied: &paths.licenses(&project.id),
                     link_mounts: engram
                         .as_ref()
                         .map(engram::Engram::link_mounts)
@@ -218,10 +220,9 @@ pub fn prepare(
                         url: vision::browser_url(display),
                     }];
                     if let Some(engram) = &engram {
-                        extra.extend(engram.agent_args(
-                            &project,
-                            &paths.state.join("engram-command").join(&project.id),
-                        )?);
+                        extra.extend(
+                            engram.agent_args(&project, &paths.engram_command(&project.id))?,
+                        );
                         let (command, args) = engram::Engram::bridge();
                         servers.push(agents::Server::Stdio {
                             name: "engram".into(),
@@ -413,7 +414,7 @@ impl Session {
         // under the start lock: a save can wait for a passphrase, and starts mustn't.
         if let Some((engram, saver)) = self.engram {
             let mut report = saver.stop();
-            match engram.save(&self.paths.state.join("engram").join(&self.project.id)) {
+            match engram.save(&self.paths.engram_requests(&self.project.id)) {
                 Ok(Some(summary)) => report.push(format!(
                     "committed {}'s engram context: {summary}",
                     engram.project
@@ -545,40 +546,20 @@ fn offer_engram(
     package: &Path,
     paths: &Paths,
 ) -> Result<bool, String> {
-    use std::io::IsTerminal;
     let checkout = project.checkout.display();
     let command = format!("agent engram {}", package.display());
-    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+    let question = format!(
+        "agent-run: {checkout}'s AGENTS.local.md links into the engram package\n  {}\nUse it for this project, as `{command}` does?",
+        package.display()
+    );
+    let Some(yes) = crate::ask(&question)? else {
         eprintln!(
             "agent-run: note: {checkout}'s AGENTS.local.md links into the engram package {}, which isn't declared; starting without engram. To use it: {command}",
             package.display()
         );
         return Ok(false);
-    }
-    eprint!(
-        "agent-run: {checkout}'s AGENTS.local.md links into the engram package\n  {}\nUse it for this project, as `{command}` does? [y/N] ",
-        package.display()
-    );
-    let _ = std::io::stderr().flush();
-    // Read on a thread: the launcher records Ctrl-C instead of dying on it, and a read restarted
-    // after the signal would wait for Enter.
-    let (sender, answers) = mpsc::channel();
-    thread::spawn(move || {
-        let mut answer = String::new();
-        let _ = sender.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
-    });
-    let answer = loop {
-        if crate::signals::stopped() {
-            eprintln!();
-            return Err("stopped while asking about engram: the launcher was told to stop".into());
-        }
-        match answers.recv_timeout(Duration::from_millis(100)) {
-            Ok(answer) => break answer.map_err(|e| format!("reading the answer: {e}"))?,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break String::new(),
-        }
     };
-    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+    if !yes {
         eprintln!("agent-run: starting without engram; to use it later: {command}");
         return Ok(false);
     }
@@ -613,7 +594,7 @@ fn forget_pod(
 ) -> Result<(), String> {
     approvals::Session::clear_project(&paths.state, &project.id).map_err(|e| e.to_string())?;
     engram::Engram::remove(podman, project);
-    Services::forget_build(paths, project);
+    Services::forget_build(paths, &project.id);
     let services = Services::new(podman, paths);
     if policy.is_some() {
         services.rules(paths)?;

@@ -1,0 +1,11 @@
+[package]
+name = "cleanup"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "What `agent cleanup` removes: projects whose checkout is gone, from what exists."
+
+[dependencies]
+# `podman system df --format json` is the only place Podman reports volume sizes.
+serde_json.workspace = true
