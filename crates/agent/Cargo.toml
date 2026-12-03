@@ -21,6 +21,7 @@ builds = { path = "../builds" }
 cleanup = { path = "../cleanup" }
 egress = { path = "../egress" }
 engram = { path = "../engram" }
+knowledge = { path = "../knowledge" }
 mirror = { path = "../mirror" }
 mountplan = { path = "../mountplan" }
 pod = { path = "../pod" }

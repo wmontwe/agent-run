@@ -23,6 +23,10 @@ fn documented_policy_examples_are_valid() {
         sections.next();
         for section in sections {
             let sample = section.split_once("```").expect("closed TOML example").0;
+            // Another file's example (the knowledge crate checks those).
+            if sample.starts_with("# knowledge.toml") {
+                continue;
+            }
             let sample = if sample.starts_with("version = 1") {
                 sample.to_owned()
             } else {

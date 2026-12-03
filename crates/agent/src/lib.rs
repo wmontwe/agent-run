@@ -4,6 +4,7 @@
 pub mod approve;
 pub mod cleanup;
 pub mod images;
+pub mod knowledge;
 pub mod services;
 pub mod session;
 pub mod signals;
@@ -24,6 +25,8 @@ pub struct Paths {
     pub agent_home: PathBuf,
     pub instructions: PathBuf,
     pub knowledge: PathBuf,
+    /// What `agent knowledge` keeps in the knowledge folder (`knowledge.toml`).
+    pub knowledge_list: PathBuf,
     pub namespace: Namespace,
 }
 
@@ -43,6 +46,7 @@ impl Paths {
             instructions: config.join("instructions.md"),
             agent_home: data.join(agent).join("home"),
             knowledge: data.join("knowledge"),
+            knowledge_list: config.join("knowledge.toml"),
             state: state.to_path_buf(),
             namespace: Namespace::default(),
         }
@@ -217,6 +221,7 @@ mod paths_tests {
         assert_eq!(paths.instructions, PathBuf::from("/c/instructions.md"));
         assert_eq!(paths.agent_home, PathBuf::from("/d/pi/home"));
         assert_eq!(paths.knowledge, PathBuf::from("/d/knowledge"));
+        assert_eq!(paths.knowledge_list, PathBuf::from("/c/knowledge.toml"));
         assert_eq!(paths.state, PathBuf::from("/s"));
         // One folder, as before: tests and scratch setups.
         let one = Paths::new(Path::new("/b"), "pi");

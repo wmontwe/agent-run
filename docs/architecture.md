@@ -64,6 +64,7 @@ storage to communicate with the host save process.
 | `relay` / `mirror` | Restricted GitHub API access and dependency repository configuration. |
 | `engram` | Separate context service, socket/mounts and requested host saves. |
 | `cleanup` | Which projects `agent cleanup` removes, from the volumes, records, running pods and pending saves that exist. |
+| `knowledge` | The knowledge folder's GitHub repositories: one commit each, fetched on the host with the user's Git configuration left out; the index agents read. |
 | `agent` | Composition, progress, public commands and lifecycle ownership. |
 
 Keep domain decisions in their owning modules. The launcher wires dependencies and
@@ -82,6 +83,11 @@ request handlers are exposed attack surfaces: their inputs must be validated.
 Never interpret agent-writable data as trusted host commands or configuration. An
 explicit host-side save workflow is a separate boundary whose arguments, paths, commit
 scope and Git environment require validation.
+
+Git runs on the host for the knowledge folder's repositories only (`agent knowledge`): in
+folders agent-run creates and containers mount read-only, with the user's Git configuration
+left out, checked against the commit the ref in `knowledge.toml` resolved to. Their content reaches
+agents as data, never as host commands.
 
 The Podman VM and host are outside the containment model if already compromised.
 Keep trusted installation/configuration/tooling outside writable workspaces.

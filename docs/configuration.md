@@ -357,6 +357,41 @@ removed; `--project` writes the project's list and `--global` the one above. `ag
 session next starts (or with any `agent allow`/`agent revoke`), also for sessions already
 running.
 
+## Knowledge repositories
+
+GitHub repositories to keep in the knowledge folder, mounted read-only into every session at
+`/knowledge/github/<owner>/<repo>`. They're listed in a file of their own,
+`~/.config/agent-run/knowledge.toml`, not in the policy: they grant nothing, and a mistake
+in the list stops only `agent knowledge`, never a session.
+
+```toml
+# knowledge.toml
+fetch = "ssh"   # or "https", the default
+
+[github]
+"earendil-works/pi" = "v1.5.0"
+"thunderbird/thunderbird-android" = "main"
+```
+
+The value is a tag, a branch or a full 40-character commit. Each folder holds that one commit
+without history, so a repository costs the size of one version: agents read it with grep,
+`git show HEAD:<path>` and `git ls-files`. agent-run writes `/knowledge/github/INDEX.md`
+listing each repository with its ref and commit.
+
+`agent knowledge add owner/repo[]` checks the commit out and then writes the entry (the
+default branch without a ref), keeping the file's comments; `agent knowledge remove
+owner/repo` asks, then removes the folder and the entry; `agent knowledge update owner/repo`
+or `--all` moves branches to their latest commit, while tags and commits stay put. `agent
+knowledge` lists them with their commit and size, and names folders the file doesn't list.
+An entry written by hand is checked out by the next `agent knowledge update`.
+
+Git runs on your Mac for this, only in these folders and without your Git configuration. With
+`fetch = "https"` it reaches public repositories without credentials. With `fetch = "ssh"` it
+uses `git@github.com:` and your SSH setup (keys, ssh-agent or keychain, `known_hosts`), so your
+private repositories work too; it never prompts, so a key needing a passphrase must be in the
+agent or keychain, and `ssh -T git@github.com` must work. A clone from before, at
+`knowledge/github/<name>`, is left alone: remove it by hand.
+
 ## Project-specific grants
 
 Project tables use checkout paths. `~/` expands to your home directory:

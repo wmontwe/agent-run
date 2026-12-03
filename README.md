@@ -390,6 +390,22 @@ also capture windows opened by its builds using `scrot`. Screenshots are availab
 
 Sessions in the same project share a pod network and can access each other's displays.
 
+## Knowledge
+
+Sessions see `~/.local/share/agent-run/knowledge` read-only at `/knowledge`. agent-run keeps
+GitHub repositories there, one version each, without history:
+
+```sh
+agent knowledge add earendil-works/pi@v1.5.0   # a tag, branch or full commit
+agent knowledge update --all                    # branches to their latest commit
+agent knowledge                                 # what's there, with commits and sizes
+agent knowledge remove earendil-works/pi
+```
+
+Agents find them at `/knowledge/github/<owner>/<repo>`, listed in
+`/knowledge/github/INDEX.md`. The list is `~/.config/agent-run/knowledge.toml`; see
+[Configuration](docs/configuration.md#knowledge-repositories).
+
 ## Optional engram integration
 
 engram must already be installed and configured for the project **on the host**.
@@ -459,6 +475,7 @@ Do not share credentials or entire agent homes.
 |---|---|
 | `~/.config/agent-run/policy.toml` | Access rules and resource limits |
 | `~/.config/agent-run/instructions.md` | Optional global agent instructions |
+| `~/.config/agent-run/knowledge.toml` | GitHub repositories kept in the knowledge folder (`agent knowledge`) |
 | `~/.local/share/agent-run/knowledge` | Shared reference material, read-only at `/knowledge` |
 | `~/.local/share/agent-run/<agent>/home` | Persistent login and settings. Treat as sensitive |
 | `~/.local/state/agent-run` | Internal plans, approvals, and service/session configuration |

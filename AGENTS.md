@@ -31,6 +31,7 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/vision` | A session's display and browser in the build container, and its MCP entry |
 | `crates/engram` | A project's engram service: its container, socket, the agent's read-only mounts, the save on the host |
 | `crates/cleanup` | What `agent cleanup` removes: projects whose recorded checkout is gone, from what exists |
+| `crates/knowledge` | The knowledge folder's GitHub repositories: one commit each, the Git steps on the host, the index for agents |
 | `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run`, `mise-run` and their shared server in the build container (Linux, static) |
 | `crates/agent` | The launcher: runs the steps in order and prints progress. `services.rs` wires the shared services |
 | `bin/agent` | Builds and runs the launcher |

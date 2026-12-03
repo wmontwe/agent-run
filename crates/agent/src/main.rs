@@ -20,6 +20,11 @@
 //! agent cleanup --here       reset this project: its volumes and state; asks first
 //! agent uninstall [--all]    remove everything agent-run keeps in Podman and its state;
 //!                            --all also the configuration and the agents' homes; asks first
+//! agent knowledge [list]     the GitHub repositories in the knowledge folder (/knowledge)
+//! agent knowledge add OWNER/REPO[@REF]   check out one commit of it (a tag, branch or full
+//!                                        commit; the default branch without one)
+//! agent knowledge remove OWNER/REPO      its folder and its policy entry; asks first
+//! agent knowledge update OWNER/REPO | --all   branches to their latest commit
 //! ```
 //!
 //! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
@@ -31,6 +36,7 @@
 use agent::Paths;
 use agent::approve;
 use agent::cleanup;
+use agent::knowledge;
 use agent::session;
 use approvals::Scope;
 use std::path::PathBuf;
@@ -56,6 +62,16 @@ fn main() -> ExitCode {
         ["cleanup", "--here"] => done(here().and_then(|c| cleanup::reset(&paths()?, &c))),
         ["uninstall"] => done(paths().and_then(|p| cleanup::uninstall(&p, false))),
         ["uninstall", "--all"] => done(paths().and_then(|p| cleanup::uninstall(&p, true))),
+        ["knowledge"] | ["knowledge", "list"] => done(paths().and_then(|p| knowledge::list(&p))),
+        ["knowledge", "add", spec] => done(paths().and_then(|p| knowledge::add(&p, spec))),
+        ["knowledge", "remove", repo] => done(paths().and_then(|p| knowledge::remove(&p, repo))),
+        ["knowledge", "update", "--all"] => done(paths().and_then(|p| knowledge::update(&p, None))),
+        ["knowledge", "update", repo] if !repo.starts_with('-') => {
+            done(paths().and_then(|p| knowledge::update(&p, Some(repo))))
+        }
+        ["knowledge", "update"] => Err(
+            "name the repository to update (`agent knowledge update owner/repo`) or update all with `agent knowledge update --all`".into(),
+        ),
         ["allow", "--github", repo, ref flags @ ..] => {
             done(here().and_then(|c| approve::allow_repo(&c, repo, repo_scope(flags)?, &paths()?)))
         }
@@ -89,7 +105,7 @@ fn main() -> ExitCode {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | uninstall [--all]",
+            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
             names.join("|")
         )),
     };
