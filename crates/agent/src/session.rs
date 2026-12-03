@@ -243,6 +243,7 @@ pub fn prepare(
                         builds::INSTRUCTIONS,
                         egress::INSTRUCTIONS,
                         relay::INSTRUCTIONS,
+                        ::knowledge::INSTRUCTIONS,
                     ];
                     if engram.is_some() && !cli.reads_claude_local() {
                         instructions_extra.push(engram::Engram::INSTRUCTIONS);

@@ -99,7 +99,8 @@ For other Pi providers or agents, see the [configuration guide](docs/configurati
 It also covers Gradle dependencies, resources, local services, and engram.
 
 Optional global instructions go in `~/.config/agent-run/instructions.md`. Agents receive them
-read-only.
+read-only, followed by what agent-run tells every session itself: how to build, the network and
+GitHub access, and the knowledge folder. Use it only for your own additions.
 
 ### 4. Connect your local model
 
@@ -405,6 +406,8 @@ agent knowledge remove earendil-works/pi
 Agents find them at `/knowledge/github/<owner>/<repo>`, listed in
 `/knowledge/github/INDEX.md`. The list is `~/.config/agent-run/knowledge.toml`; see
 [Configuration](docs/configuration.md#knowledge-repositories).
+Every session is told where they are and, when one or a version is missing, to ask you to
+run `agent knowledge add`.
 
 ## Optional engram integration
 

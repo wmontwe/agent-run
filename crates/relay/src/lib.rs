@@ -18,7 +18,11 @@ pub const INSTRUCTIONS: &str = "GitHub is reachable only read-only, through agen
      `curl \"$GITHUB_API_URL/repos/<owner>/<repo>\"`, a file with \
      `curl -H \"Accept: application/vnd.github.raw+json\" \
      \"$GITHUB_API_URL/repos/<owner>/<repo>/contents/<path>\"`, and a tree with \
-     `.../git/trees/<branch>?recursive=1`. Only repositories the user approved are allowed; \
+     `.../git/trees/<branch>?recursive=1`. Issues: `.../issues?per_page=20`; a pull request: \
+     `.../pulls/<number>`, its changed files `.../pulls/<number>/files`; comments: \
+     `.../issues/<number>/comments`. Use `page=2` and so on for more results, not the `Link` \
+     header. Without credentials GitHub allows about 60 requests an hour, so request only what \
+     you need. Only repositories the user approved are allowed; \
      others return 403. Then stop and tell the user which `<owner>/<repo>` you need and why: \
      on the host, in this project, they run `agent allow --github <owner>/<repo>` (until the \
      project restarts; `--project` keeps it for this project, `--global` for every project), \
