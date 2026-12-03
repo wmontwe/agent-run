@@ -400,9 +400,15 @@ engram = "~/engram/projects/app"
 ```
 
 The path is the project's engram package, not the checkout or `engram-core`. agent-run
-never reads it from the checkout: the package decides what containers mount and which save
-script runs on your Mac. A change applies to the next session; when the project's pod
-runs, `agent engram` tells you to run `agent restart` first.
+never takes it from the checkout by itself: the package decides what containers mount and
+which save script runs on your Mac. A change applies to the next session; when the project's
+pod runs, `agent engram` tells you to run `agent restart` first.
+
+When a session starts in a checkout whose `AGENTS.local.md` links into a package that isn't
+declared, `agent <agent>` shows the package's path and asks whether to use it. Yes declares
+it, with the same checks as `agent engram PACKAGE`, and the start continues with engram; no
+starts without it and asks again next time. Without a terminal, it prints the `agent engram`
+command and starts without engram.
 
 The expected instructions/tool links must already exist and be locked by host engram
 setup. Agents receive instructions and skills read-only and make context changes through

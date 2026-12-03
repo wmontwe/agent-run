@@ -244,12 +244,7 @@ pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Res
             Some(package) => println!("{}", package.display()),
             None => {
                 println!("No engram package is declared for {}.", checkout.display());
-                // Only a suggestion: the checkout is agent-writable, so its links never
-                // declare anything; the declaration checks them again.
-                if let Some(package) = fs::canonicalize(checkout.join("AGENTS.local.md"))
-                    .ok()
-                    .and_then(|target| target.parent().map(Path::to_path_buf))
-                {
+                if let Some(package) = linked_package(checkout) {
                     println!(
                         "Its AGENTS.local.md links into {0}; to use that package:\n  agent engram {0}",
                         package.display()
@@ -259,20 +254,15 @@ pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Res
         }
         return Ok(());
     };
-    let home = home_dir()?;
-    let _lock = pod::lock(&paths.state).map_err(|e| e.to_string())?;
-    let changed = match change {
+    match change {
         Some(value) => {
             let package =
                 fs::canonicalize(value).map_err(|e| format!("engram package {value}: {e}"))?;
-            engram::Engram::resolve(&package)?;
-            workspace::check_engram(checkout, &package).map_err(|e| e.to_string())?;
-            approvals::edit_policy(&paths.policy, &home, |text| {
-                approvals::policy_set_engram(text, checkout, &home, &package)
-            })
-            .map_err(|e| e.to_string())?
+            declare_engram(&podman, &project, &package, paths)
         }
         None => {
+            let home = home_dir()?;
+            let _lock = pod::lock(&paths.state).map_err(|e| e.to_string())?;
             let removed = approvals::edit_policy(&paths.policy, &home, |text| {
                 approvals::policy_remove_engram(text, checkout, &home)
             })
@@ -283,15 +273,56 @@ pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Res
                     checkout.display()
                 ));
             }
-            true
+            report_engram(&podman, &project, "is no longer declared", true)
         }
+    }
+}
+
+/// The engram package a checkout's `AGENTS.local.md` links into. Only a suggestion: the
+/// checkout is agent-writable, so its links never declare anything; a declaration checks the
+/// package and the links again, and the user decides.
+pub fn linked_package(checkout: &Path) -> Option<PathBuf> {
+    fs::canonicalize(checkout.join("AGENTS.local.md"))
+        .ok()
+        .and_then(|target| target.parent().map(Path::to_path_buf))
+}
+
+/// Declares `package` (canonical) as the project's engram package in the policy, checked first
+/// as a session start checks it: engram-core's command and what the package's links resolve
+/// to, the checkout's locked links.
+pub fn declare_engram(
+    podman: &Podman,
+    project: &Project,
+    package: &Path,
+    paths: &Paths,
+) -> Result<(), String> {
+    let checkout = &project.checkout;
+    let home = home_dir()?;
+    let _lock = pod::lock(&paths.state).map_err(|e| e.to_string())?;
+    engram::Engram::resolve(package)?;
+    workspace::check_engram(checkout, package).map_err(|e| e.to_string())?;
+    let changed = approvals::edit_policy(&paths.policy, &home, |text| {
+        approvals::policy_set_engram(text, checkout, &home, package)
+    })
+    .map_err(|e| e.to_string())?;
+    let what = if changed {
+        "is declared"
+    } else {
+        "is already declared"
     };
-    let what = match change {
-        Some(_) if !changed => "is already declared",
-        Some(_) => "is declared",
-        None => "is no longer declared",
-    };
-    eprintln!("agent-run: {}'s engram package {what}", checkout.display());
+    report_engram(podman, project, what, changed)
+}
+
+fn report_engram(
+    podman: &Podman,
+    project: &Project,
+    what: &str,
+    changed: bool,
+) -> Result<(), String> {
+    eprintln!(
+        "agent-run: {}'s engram package {what}",
+        project.checkout.display()
+    );
     // The build container and the engram service keep what they started with.
     if changed
         && podman

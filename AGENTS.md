@@ -121,4 +121,9 @@ suites as verification gaps.
 ## Git hygiene
 
 - Don't commit unless asked.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
+  `<type>(<optional scope>): <summary>`, the scope usually a crate or area, e.g.
+  `feat(engram): use engram's own commands for the service and mounts` or
+  `fix(buildrun): refresh stale Kotlin JDK catalogs at startup`. Types: `feat`, `fix`, `docs`,
+  `test`, `refactor`, `chore`, `build`, `ci`. A breaking change adds `!` after the type or scope.
 - Never add generated files or test fixtures.

@@ -368,6 +368,8 @@ agent-run does not activate it or replace your project's `.claude` setup.
 Build engram's CLI and MCP server on the host, as engram's README describes (agent-run runs
 them, it doesn't build them), then declare the project's package from its checkout with `agent engram <package>`, which checks it and
 writes the [policy](docs/configuration.md#engram) entry. `agent engram --off` removes it.
+If you start a session before declaring it, agent-run shows the package the checkout links
+into and asks whether to use it.
 
 Agents receive instructions and skills read-only and update context through engram's MCP
 tools. A save request triggers a commit on your Mac using engram's save workflow and your

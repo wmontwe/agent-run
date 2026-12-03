@@ -86,9 +86,15 @@ pub fn prepare(
     let cli = agents::Agent::parse(agent).ok_or_else(|| format!("unknown agent {agent}"))?;
     let mut progress = Progress::start();
     let podman = Podman::default();
-    let policy = progress.step("policy", || paths.load_policy())?;
+    let mut policy = progress.step("policy", || paths.load_policy())?;
     let project = Project::new(&paths.namespace, checkout);
     let home = home_dir()?;
+    if policy.for_project(checkout).engram.is_none()
+        && let Some(package) = crate::approve::linked_package(checkout)
+        && offer_engram(&podman, &project, &package, &paths)?
+    {
+        policy = paths.load_policy()?;
+    }
 
     progress.step("rootless Podman", || match podman.is_rootless() {
         Ok(true) => Ok(()),
@@ -527,6 +533,57 @@ impl Saver {
         self.stop.store(true, Ordering::SeqCst);
         self.thread.join().unwrap_or_default()
     }
+}
+
+/// A checkout linked to an engram package its policy doesn't declare: the user decides at the
+/// terminal, seeing the package's path, since the link itself is agent-writable. Yes declares
+/// it as `agent engram PACKAGE` does; without a terminal the start goes on without engram.
+/// Returns whether it was declared.
+fn offer_engram(
+    podman: &Podman,
+    project: &Project,
+    package: &Path,
+    paths: &Paths,
+) -> Result<bool, String> {
+    use std::io::IsTerminal;
+    let checkout = project.checkout.display();
+    let command = format!("agent engram {}", package.display());
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        eprintln!(
+            "agent-run: note: {checkout}'s AGENTS.local.md links into the engram package {}, which isn't declared; starting without engram. To use it: {command}",
+            package.display()
+        );
+        return Ok(false);
+    }
+    eprint!(
+        "agent-run: {checkout}'s AGENTS.local.md links into the engram package\n  {}\nUse it for this project, as `{command}` does? [y/N] ",
+        package.display()
+    );
+    let _ = std::io::stderr().flush();
+    // Read on a thread: the launcher records Ctrl-C instead of dying on it, and a read restarted
+    // after the signal would wait for Enter.
+    let (sender, answers) = mpsc::channel();
+    thread::spawn(move || {
+        let mut answer = String::new();
+        let _ = sender.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
+    });
+    let answer = loop {
+        if crate::signals::stopped() {
+            eprintln!();
+            return Err("stopped while asking about engram: the launcher was told to stop".into());
+        }
+        match answers.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => break answer.map_err(|e| format!("reading the answer: {e}"))?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break String::new(),
+        }
+    };
+    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+        eprintln!("agent-run: starting without engram; to use it later: {command}");
+        return Ok(false);
+    }
+    crate::approve::declare_engram(podman, project, package, paths)?;
+    Ok(true)
 }
 
 /// Stores a session's root-owned file as a Podman secret of the session's name.

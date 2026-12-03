@@ -283,7 +283,9 @@ can survive until closed. Permitted destinations can receive anything an agent c
 
 ## Engram host-save boundary
 
-The host prepares engram and declares its existing project package in policy. The context
+The host prepares engram and declares its existing project package in policy. The checkout's
+links only suggest a package: a session start offers an undeclared one at the terminal, and
+only the user's yes declares it (with the same checks as `agent engram`). The context
 service is outside the project pod, with its own network namespace and no network access.
 It mounts engram data. Agents reach it through a project-specific
 Unix socket and receive narrow read-only instruction/skill mounts, including linked targets.
