@@ -1,5 +1,5 @@
 //! agent-run's policy: what agents may reach and change, in one TOML file
-//! (`~/.agent-run/policy.toml`, see docs/configuration.md).
+//! (`~/.config/agent-run/policy.toml`, see docs/configuration.md).
 //!
 //! The file is parsed strictly (unknown keys are errors) and validated into typed
 //! settings. Everything a container could influence is out of scope here: the policy

@@ -75,10 +75,10 @@ path** to your shell startup file, such as `~/.zshrc`.
 ### 3. Create your policy
 
 ```sh
-mkdir -p ~/.agent-run
+mkdir -p ~/.config/agent-run
 ```
 
-Save this as `~/.agent-run/policy.toml` for Pi with a local server on port 11434:
+Save this as `~/.config/agent-run/policy.toml` for Pi with a local server on port 11434:
 
 ```toml
 version = 1
@@ -98,7 +98,7 @@ read-only = [".git", "gradle/wrapper"]
 For other Pi providers or agents, see the [configuration guide](docs/configuration.md).
 It also covers Gradle dependencies, resources, local services, and engram.
 
-Optional global instructions go in `~/.agent-run/instructions.md`. Agents receive them
+Optional global instructions go in `~/.config/agent-run/instructions.md`. Agents receive them
 read-only.
 
 ### 4. Connect your local model
@@ -110,10 +110,10 @@ provided by your own server.
 Create Pi's configuration directory on the host:
 
 ```sh
-mkdir -p ~/.agent-run/pi/home/.pi/agent
+mkdir -p ~/.local/share/agent-run/pi/home/.pi/agent
 ```
 
-Add the endpoint to `~/.agent-run/pi/home/.pi/agent/models.json`:
+Add the endpoint to `~/.local/share/agent-run/pi/home/.pi/agent/models.json`:
 
 ```json
 {
@@ -154,7 +154,7 @@ Pi's fullscreen mode can't copy to your Mac's clipboard from the container. To c
 paste with your terminal, set the TUI mode to `regular` in Pi's `/settings`.
 
 Browser callbacks to the container are not supported. Login and settings persist under
-`~/.agent-run/<agent>/home`. Your normal host-agent home is not automatically imported.
+`~/.local/share/agent-run/<agent>/home`. Your normal host-agent home is not automatically imported.
 Provider API keys exported in your Mac's shell are **not forwarded** into sessions.
 
 ## Daily use
@@ -427,14 +427,18 @@ Do not share credentials or entire agent homes.
 
 | Path | Purpose |
 |---|---|
-| `~/.agent-run/policy.toml` | Access rules and resource limits |
-| `~/.agent-run/instructions.md` | Optional global agent instructions |
-| `~/.agent-run/knowledge` | Shared reference material, read-only at `/knowledge` |
-| `~/.agent-run/<agent>/home` | Persistent login and settings. Treat as sensitive |
-| `~/.agent-run/state` | Internal plans, approvals, and service/session configuration |
+| `~/.config/agent-run/policy.toml` | Access rules and resource limits |
+| `~/.config/agent-run/instructions.md` | Optional global agent instructions |
+| `~/.local/share/agent-run/knowledge` | Shared reference material, read-only at `/knowledge` |
+| `~/.local/share/agent-run/<agent>/home` | Persistent login and settings. Treat as sensitive |
+| `~/.local/state/agent-run` | Internal plans, approvals, and service/session configuration |
+
+These follow the XDG Base Directory specification: `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME` and
+`$XDG_STATE_HOME` replace `~/.config`, `~/.local/share` and `~/.local/state` when set to absolute
+paths. Build caches are not files on your Mac: they live in Podman volumes.
 
 For Pi, edit user MCP servers on the host in
-`~/.agent-run/pi/home/.pi/agent/mcp.json`. The host file stays unchanged. Other user MCP
+`~/.local/share/agent-run/pi/home/.pi/agent/mcp.json`. The host file stays unchanged. Other user MCP
 entries remain available, but session-provided `playwright` and, when enabled, `engram`
 entries take precedence over the same names in the session configuration. Do not edit
 internal `state` files while agent-run is running.

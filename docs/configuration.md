@@ -1,6 +1,6 @@
 # Configuration
 
-agent-run reads `~/.agent-run/policy.toml` on your Mac. Keep it outside the writable
+agent-run reads `~/.config/agent-run/policy.toml` (`$XDG_CONFIG_HOME/agent-run`) on your Mac. Keep it outside the writable
 workspace. Unknown keys and invalid values are errors. `agent policy show` displays the
 effective grants for the current project.
 
@@ -82,7 +82,7 @@ need. Replace the Pi table above with this block.
 Pi's image includes the [`pi-loop-police`](https://www.npmjs.com/package/pi-loop-police) and
 [`pi-subagents`](https://www.npmjs.com/package/pi-subagents) packages, pinned with Pi in
 `agents/pi/package-lock.json`. Packages installed on your Mac are not used: Pi in agent-run
-keeps its own settings in `~/.agent-run/pi/home`. Enable the included packages once, from
+keeps its own settings in `~/.local/share/agent-run/pi/home`. Enable the included packages once, from
 a shell in Pi's container:
 
 ```sh
@@ -112,7 +112,7 @@ instructions. Use the agent's own login flow instead of starting a Bash shell to
 For Codex and Gemini CLI, use their supported login or credential settings inside the
 session. Browser callbacks to the container are unavailable.
 
-Each agent keeps its own login and settings in `~/.agent-run/<agent>/home`. Host-exported
+Each agent keeps its own login and settings in `~/.local/share/agent-run/<agent>/home`. Host-exported
 provider API keys are not forwarded into containers.
 
 ## Resources

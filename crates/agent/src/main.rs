@@ -20,7 +20,8 @@
 //! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
 //! checkout holds the current folder.
 //!
-//! Configuration and state live in `~/.agent-run`, or in `$AGENT_RUN_HOME` (tests).
+//! Configuration, data and state live in the XDG base directories (`~/.config/agent-run`,
+//! `~/.local/share/agent-run`, `~/.local/state/agent-run`), or all in `$AGENT_RUN_HOME` (tests).
 
 use agent::Paths;
 use agent::approve;

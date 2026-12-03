@@ -15,7 +15,7 @@ it can write. agent-run enforces protections before the command runs.
 
 | Path | Role |
 |---|---|
-| `crates/policy` | Reads and validates `~/.agent-run/policy.toml` |
+| `crates/policy` | Reads and validates `~/.config/agent-run/policy.toml` |
 | `crates/workspace` | Inspects a checkout: rule folders, settings roots, the host's Gradle/Rust state, and the IntelliJ, Git config and engram checks |
 | `crates/mountplan` | The mount plan, its Podman arguments and hash, and the verification of a gated container |
 | `crates/gate` | The container entrypoint that holds the command until the mounts are verified (Linux, static) |
@@ -80,7 +80,8 @@ offline Rust compile/test/fmt/Clippy, Playwright/Chromium rendering and infrastr
 
 Before accepting a release or dependency update, run the ignored Podman suites above on
 macOS Apple Silicon with rootless krunkit/libkrun. Use disposable checkouts, scratch state
-and isolated namespaces, never personal credentials or the real `~/.agent-run`. Explicitly
+and isolated namespaces, never personal credentials or the real agent-run folders
+(`~/.config`, `~/.local/share`, `~/.local/state`). Explicitly
 set `AGENT_RUN_TEST_ENGRAM_CORE` to a disposable engram-core with its CLI and MCP jars built and
 an executable `bin/engram`, and
 `AGENT_RUN_TEST_WRAPPER_FROM` to a disposable checkout containing a Gradle wrapper, and
@@ -116,7 +117,7 @@ suites as verification gaps.
   (`AGENT_RUN_TEST_ENGRAM_CORE`). `podman`, `vision` and `engram` use the build image.
 - Check that a new test can fail: break the code, run it, restore the code.
 - Try the launcher only on throwaway checkouts, with `AGENT_RUN_HOME` pointing at a scratch
-  folder instead of `~/.agent-run`.
+  folder instead of the real XDG folders.
 
 ## Git hygiene
 

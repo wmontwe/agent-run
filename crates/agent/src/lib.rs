@@ -23,25 +23,42 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Everything in one folder: `$AGENT_RUN_HOME` (tests, scratch setups).
     pub fn new(base: &Path, agent: &str) -> Paths {
+        Paths::split(base, base, &base.join("state"), agent)
+    }
+
+    /// The XDG layout: what the user writes in `config`, what agent-run keeps (agent homes,
+    /// knowledge) in `data`, what it can recreate in `state`.
+    fn split(config: &Path, data: &Path, state: &Path, agent: &str) -> Paths {
         Paths {
-            policy: base.join("policy.toml"),
-            state: base.join("state"),
-            agent_home: base.join(agent).join("home"),
-            instructions: base.join("instructions.md"),
-            knowledge: base.join("knowledge"),
+            policy: config.join("policy.toml"),
+            instructions: config.join("instructions.md"),
+            agent_home: data.join(agent).join("home"),
+            knowledge: data.join("knowledge"),
+            state: state.to_path_buf(),
             namespace: Namespace::default(),
         }
     }
 
-    /// `~/.agent-run`, or `$AGENT_RUN_HOME`; Podman objects in `$AGENT_RUN_NAMESPACE` if set
-    /// (tests of the public command).
+    /// The XDG base directories' `agent-run` folders, or everything in `$AGENT_RUN_HOME`;
+    /// Podman objects in `$AGENT_RUN_NAMESPACE` if set (tests of the public command).
     pub fn from_env(agent: &str) -> Result<Paths, String> {
-        let base = match std::env::var_os("AGENT_RUN_HOME") {
-            Some(base) => PathBuf::from(base),
-            None => home_dir()?.join(".agent-run"),
+        let mut paths = match std::env::var_os("AGENT_RUN_HOME") {
+            Some(base) => Paths::new(&PathBuf::from(base), agent),
+            None => {
+                let home = home_dir()?;
+                let dir = |variable: &str, default: &str| {
+                    xdg_dir(std::env::var_os(variable), &home, default).join("agent-run")
+                };
+                let (config, data, state) = (
+                    dir("XDG_CONFIG_HOME", ".config"),
+                    dir("XDG_DATA_HOME", ".local/share"),
+                    dir("XDG_STATE_HOME", ".local/state"),
+                );
+                Paths::split(&config, &data, &state, agent)
+            }
         };
-        let mut paths = Paths::new(&base, agent);
         if let Ok(namespace) = std::env::var("AGENT_RUN_NAMESPACE") {
             paths.namespace = podman::Namespace::new(&namespace);
         }
@@ -57,6 +74,15 @@ impl Paths {
         }
         policy::load(&self.policy, &home_dir()?).map_err(|e| e.to_string())
     }
+}
+
+/// An XDG base directory: the variable when it holds an absolute path (the specification has
+/// relative ones ignored), else its default under the home.
+fn xdg_dir(value: Option<std::ffi::OsString>, home: &Path, default: &str) -> PathBuf {
+    value
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(default))
 }
 
 /// Prints each step with its duration, so a slow start is visible.
@@ -110,4 +136,43 @@ pub fn home_dir() -> Result<PathBuf, String> {
 /// The repository this launcher was built from: the image sources live there.
 pub fn repository() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+#[cfg(test)]
+mod paths_tests {
+    use super::*;
+
+    #[test]
+    fn xdg_directories_take_absolute_variables_only() {
+        let home = Path::new("/Users/me");
+        assert_eq!(xdg_dir(None, home, ".config"), home.join(".config"));
+        assert_eq!(
+            xdg_dir(Some("/elsewhere".into()), home, ".config"),
+            PathBuf::from("/elsewhere")
+        );
+        assert_eq!(
+            xdg_dir(Some("relative".into()), home, ".local/state"),
+            home.join(".local/state")
+        );
+    }
+
+    #[test]
+    fn layouts_put_config_data_and_state_apart() {
+        let paths = Paths::split(Path::new("/c"), Path::new("/d"), Path::new("/s"), "pi");
+        assert_eq!(paths.policy, PathBuf::from("/c/policy.toml"));
+        assert_eq!(paths.instructions, PathBuf::from("/c/instructions.md"));
+        assert_eq!(paths.agent_home, PathBuf::from("/d/pi/home"));
+        assert_eq!(paths.knowledge, PathBuf::from("/d/knowledge"));
+        assert_eq!(paths.state, PathBuf::from("/s"));
+        // One folder, as before: tests and scratch setups.
+        let one = Paths::new(Path::new("/b"), "pi");
+        assert_eq!(
+            (one.policy, one.agent_home, one.state),
+            (
+                "/b/policy.toml".into(),
+                "/b/pi/home".into(),
+                "/b/state".into()
+            )
+        );
+    }
 }
