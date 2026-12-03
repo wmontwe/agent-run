@@ -22,7 +22,7 @@ fn build_identity_is_reused_per_project_and_removed_with_its_pod() {
         !paths.agent_home.exists(),
         "credentials must stay outside agent mounts"
     );
-    Services::forget_build(&paths, &project);
+    Services::forget_build(&paths, &project.id);
     assert!(!build_credentials(&paths, &project, "generation-a").exists());
     assert!(build_credentials(&paths, &other, "generation-a").exists());
     let replacement = build_identity_for_generation(&paths, &project, "generation-c").unwrap();
