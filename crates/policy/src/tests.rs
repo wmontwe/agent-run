@@ -94,6 +94,29 @@ fn folder_rules_are_exact_relative_folders() {
 }
 
 #[test]
+fn committed_masks_are_opt_in_and_must_already_be_masked() {
+    let policy = ok("version = 1\n[workspace]\nmask = [\".idea\"]\ncommitted-mask = [\".idea\"]");
+    assert_eq!(policy.workspace.committed_mask, [".idea"]);
+    assert!(
+        err("version = 1\n[workspace]\ncommitted-mask = [\".idea\"]").contains("workspace.mask")
+    );
+    assert!(
+        err("version = 1\n[workspace]\nmask = [\".idea\"]\ncommitted-mask = [\".IDEA\"]")
+            .contains("workspace.mask")
+    );
+    assert!(
+        err(
+            "version = 1\n[workspace]\nmask = [\".idea\"]\ncommitted-mask = [\".idea\", \".idea\"]"
+        )
+        .contains("twice")
+    );
+    assert!(
+        err("version = 1\n[workspace]\ncommitted-mask = [\"../secret\"]")
+            .contains("committed-mask")
+    );
+}
+
+#[test]
 fn destinations_are_host_names_with_optional_port() {
     let policy = ok(
         "version = 1\n[network.project]\nallow = [\"api.example.com\", \"maven.example.org:8443\"]",

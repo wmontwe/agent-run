@@ -161,9 +161,43 @@ Paths are exact folders relative to the checkout root, not glob patterns:
 
 | Rule | Container view |
 |---|---|
-| `mask` | Host contents are hidden: the folder is empty and read-only. |
+| `mask` | Host contents are hidden: the folder is empty and read-only, unless opted into `committed-mask`. |
+| `committed-mask` | An explicit subset of `mask`: only regular files from `HEAD` are exposed in a separate read-only directory. |
 | `read-only` | Host contents are visible but cannot be changed. |
 | `private` | Container-owned storage replaces the host folder. Host contents are not copied into it. |
+
+### Committed files inside a mask
+
+Masking a folder that contains tracked files makes Git in the container report those files as
+deleted, even though they remain on the host. To preserve committed IDE settings without
+exposing local-only metadata, opt in explicitly:
+
+```toml
+[workspace]
+mask = [".idea"]
+committed-mask = [".idea"]
+```
+
+Each `committed-mask` entry must appear in `mask` with the same spelling. Absent host
+folders are skipped, just like ordinary masks; no host folders are created. Existing folders
+must pass the normal protected-path and IntelliJ reload checks. Exporting an existing folder
+requires a repository with a commit. Files absent from `HEAD` are hidden, including staged
+additions; local edits and staged changes are not copied. Container Git reflects this committed
+view, not the host's actual local changes: use host Git to inspect or commit IDE settings.
+The view removes false deletions when the index matches `HEAD`; it does not disguise real
+index differences. Git filters and line-ending checkout conversions are not applied.
+
+The launcher exports regular Git blobs into host state outside the checkout; symlinks,
+submodules and unsafe names are refused. Both agent and build containers receive the same
+read-only directory mount. File permissions alone are not the protection. A committed secret
+is still visible, so only opt in for folders whose committed contents may be shared.
+
+Views last for the pod's lifetime and are removed with it. New sessions are refused if `HEAD`
+has changed; run `agent restart` to refresh. Existing sessions retain their old view until
+restart. Startup currently prepares a temporary export even when reusing a pod, then discards
+it after checking the revision. The state directory and checkout must be on the same Podman
+file share so mount-source verification can establish their identity; otherwise verification
+fails closed. Plain `mask` behavior is unchanged.
 
 Private state is associated with the project and can survive sessions. Agents in the project share it. Everything else in the live checkout can be
 edited unless automatically protected. Do not weaken Git metadata protection with

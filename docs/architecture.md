@@ -101,6 +101,21 @@ Keep trusted installation/configuration/tooling outside writable workspaces.
   builds that walk the checkout); the tmpfs must not copy up what it covers. Private
   mounts replace host folders with project-owned container storage, without copying host
   contents.
+- `workspace.committed-mask` opts selected explicit masks into a committed-only view.
+  The launcher pins `HEAD`, reads regular blobs without checkout filters into fresh trusted
+  host state outside the checkout, and replaces the mask with one read-only directory bind.
+  Working-tree/index contents are never copied. Symlinks, submodules and unsafe paths are
+  refused. Git metadata remains protected; committed contents are deliberately disclosed,
+  not guaranteed secret-free. No single-file mounts or Git index flags implement this view.
+  Plans retain the source path, inode and commit. The gate checks the translated source root,
+  checkout-share filesystem/device, inode, directory readability and read-only mount option.
+  A source whose shared-root identity cannot be established is refused, not guessed.
+  Pods retain their original exports; later starts prepare and discard temporary exports to
+  check the revision, and refuse a changed `HEAD` until restart. Multi-folder exports must
+  resolve to the same commit. Removal/rollback owns cleanup of these read-only host trees;
+  stale recorded projects remove them through `pod::forget`. Existing sessions are not
+  automatically refreshed when host Git changes. The host's local/index differences remain
+  authoritative: the container deliberately sees a different, committed-only working view.
 - Git metadata must be read-only independently of optional policy rules. Conflicting
   rules or physical/case aliases must not weaken that invariant.
 - Protect existing supported real host-agent configuration folders, host Gradle state,

@@ -267,6 +267,10 @@ fn report_for(plan: &Plan) -> String {
                 share_root(&mount.relative)
             ),
             Kind::Mask => format!("{index} 1 0:60 / {target} ro,relatime - tmpfs tmpfs ro"),
+            Kind::Committed { source, .. } => format!(
+                "{index} 1 0:50 /host{} {target} ro,relatime - virtiofs share rw",
+                source.display()
+            ),
             Kind::Private { subpath } => format!(
                 "{index} 1 0:70 /containers/storage/volumes/state/_data/{subpath} {target} rw - xfs /dev/vda4 rw"
             ),
@@ -289,6 +293,141 @@ fn report_for(plan: &Plan) -> String {
 
 fn problems(plan: &Plan, text: &str) -> Vec<String> {
     verify(plan, &parse_report(text, plan.mounts.len()).unwrap())
+}
+
+fn committed_plan() -> Plan {
+    let (root, inspection) = checkout();
+    let source = root.parent().unwrap().join("committed view");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("shared.xml"), "committed").unwrap();
+    let mut plan = plan(&root, &inspection, "state").unwrap();
+    let mount = plan
+        .mounts
+        .iter_mut()
+        .find(|m| m.relative == ".signing")
+        .unwrap();
+    mount.host_ino = Some(fs::metadata(&source).unwrap().ino());
+    mount.kind = Kind::Committed {
+        source,
+        commit: "a".repeat(40),
+    };
+    plan
+}
+
+#[test]
+fn committed_views_round_trip_and_bind_only_the_export_read_only() {
+    let plan = committed_plan();
+    assert_eq!(Plan::from_text(&plan.to_text()).unwrap(), plan);
+    assert!(problems(&plan, &report_for(&plan)).is_empty());
+    let mount = plan
+        .mounts
+        .iter()
+        .find(|m| m.relative == ".signing")
+        .unwrap();
+    let Kind::Committed { source, .. } = &mount.kind else {
+        panic!("committed view")
+    };
+    assert!(plan.podman_args().contains(&format!(
+        "type=bind,src={},dst={},ro",
+        source.display(),
+        plan.target(mount).display()
+    )));
+    assert_ne!(
+        rules_hash_with_committed(&strings(&[".idea"]), &[], &[], &strings(&[".idea"])),
+        rules_hash(&strings(&[".idea"]), &[], &[])
+    );
+    assert_eq!(
+        rules_hash_with_committed(&[], &[], &[], &[]),
+        rules_hash(&[], &[], &[])
+    );
+    let mut changed = plan.clone();
+    let Kind::Committed { commit, .. } = &mut changed
+        .mounts
+        .iter_mut()
+        .find(|m| m.relative == ".signing")
+        .unwrap()
+        .kind
+    else {
+        unreachable!()
+    };
+    *commit = "b".repeat(40);
+    assert_ne!(changed.hash(), plan.hash());
+}
+
+#[test]
+fn committed_views_refuse_wrong_sources_permissions_and_identity() {
+    let plan = committed_plan();
+    let good = report_for(&plan);
+    let index = plan
+        .mounts
+        .iter()
+        .position(|m| m.relative == ".signing")
+        .unwrap();
+    let target = plan.target(&plan.mounts[index]).display().to_string();
+    let inode = plan.mounts[index].host_ino.unwrap();
+    let Kind::Committed { source, .. } = &plan.mounts[index].kind else {
+        unreachable!()
+    };
+    for (bad, expected) in [
+        (
+            good.replace(
+                &format!("{target} ro,relatime"),
+                &format!("{target} rw,relatime"),
+            ),
+            "read-write",
+        ),
+        (
+            good.replace(
+                &format!("/host{} {target}", source.display()),
+                &format!("/host/another {target}"),
+            ),
+            "committed source",
+        ),
+        (
+            good.replace(
+                &format!("target {index} 50 {inode}"),
+                &format!("target {index} 50 999999"),
+            ),
+            "inode differs",
+        ),
+        (
+            good.replace(
+                &format!("target {index} 50 {inode}"),
+                &format!("target {index} 60 {inode}"),
+            ),
+            "file share",
+        ),
+        (
+            good.replace(
+                &format!("target {index} 50 {inode} 3"),
+                &format!("target {index} 50 {inode} -"),
+            ),
+            "readable directory",
+        ),
+    ] {
+        let errors = problems(&plan, &bad);
+        assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
+    }
+}
+
+#[test]
+fn committed_exports_cannot_replace_non_masks_or_missing_targets() {
+    let (root, inspection) = checkout();
+    let mut plan = plan(&root, &inspection, "state").unwrap();
+    let destination = root.parent().unwrap().join("view");
+    assert!(
+        plan.export_committed(".git", &destination)
+            .unwrap_err()
+            .0
+            .contains("only a mask")
+    );
+    assert!(
+        plan.export_committed("missing", &destination)
+            .unwrap_err()
+            .0
+            .contains("existing masked folder")
+    );
+    assert!(!destination.exists());
 }
 
 #[test]

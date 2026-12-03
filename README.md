@@ -98,6 +98,12 @@ read-only = [".git", "gradle/wrapper"]
 For other Pi providers or agents, see the [configuration guide](docs/configuration.md).
 It also covers Gradle dependencies, resources, local services, and engram.
 
+If `.idea` contains committed settings, add `committed-mask = [".idea"]` under
+`[workspace]` to expose only their `HEAD` versions, read-only, while hiding local IDE
+metadata. Plain masks remain empty. A changed commit requires `agent restart`;
+local and staged settings are deliberately not copied. See the
+[workspace rules](docs/configuration.md#workspace-folders) for limitations.
+
 Optional global instructions go in `~/.config/agent-run/instructions.md`. Agents receive them
 read-only, followed by what agent-run tells every session itself: how to build, the network and
 GitHub access, and the knowledge folder. Use it only for your own additions.

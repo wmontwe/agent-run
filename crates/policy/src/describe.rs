@@ -48,6 +48,10 @@ impl Policy {
             ),
             ("GitHub, read-only", list(self.github_repos.iter().cloned())),
             ("masked", list(self.workspace.mask.iter().cloned())),
+            (
+                "committed masks",
+                list(self.workspace.committed_mask.iter().cloned()),
+            ),
             ("read-only", list(self.workspace.read_only.iter().cloned())),
             ("private", list(self.workspace.private.iter().cloned())),
             ("agent memory", mib(self.agent_memory)),

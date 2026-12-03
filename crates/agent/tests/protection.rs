@@ -54,6 +54,91 @@ fn agent_can(container: &str, checkout: &Path, script: &str) -> bool {
 
 #[test]
 #[ignore = "needs the Podman machine"]
+fn committed_idea_files_are_visible_without_local_metadata_or_false_deletions() {
+    let root = project();
+    write(&root.join(".idea/shared.xml"), "committed");
+    for args in [
+        vec!["add", "--", ".idea/shared.xml"],
+        vec!["commit", "-qm", "shared IDE settings"],
+    ] {
+        let output = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    write(
+        &root.join(".idea/shared.xml"),
+        "local modification with secret",
+    );
+    write(&root.join(".idea/private.xml"), "local-only secret");
+    let scratch = common::Scratch::new("committed-idea");
+    scratch.policy("version = 1\n[workspace]\nmask = [\".idea\"]\ncommitted-mask = [\".idea\"]\n");
+    let session = session::start(
+        "claude",
+        &root,
+        Some(&["sleep".into(), "600".into()]),
+        scratch.paths(),
+    )
+    .expect("session starts");
+    let mut failures = Vec::new();
+    let build = session.project.build_container();
+    for container in [&session.name, &build] {
+        for (allowed, script) in [
+            (true, "grep -qx committed .idea/shared.xml"),
+            (
+                true,
+                "git --no-optional-locks diff --exit-code --no-ext-diff --no-textconv HEAD -- .idea",
+            ),
+            (false, "cat .idea/private.xml"),
+            (false, "cat .IDEA/private.xml"),
+            (false, "cat .idea/workspace.xml"),
+            (false, "echo changed > .idea/shared.xml"),
+            (false, "echo changed > .IDEA/shared.xml"),
+            (
+                false,
+                "chmod u+w .idea/shared.xml && echo changed > .idea/shared.xml",
+            ),
+            (false, "mv .idea .idea-moved"),
+        ] {
+            if agent_can(container, &root, script) != allowed {
+                failures.push(format!("{container}: expected allowed={allowed}: {script}"));
+            }
+        }
+    }
+    session.end();
+    assert_eq!(
+        fs::read_to_string(root.join(".idea/shared.xml")).unwrap(),
+        "local modification with secret"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".idea/private.xml")).unwrap(),
+        "local-only secret"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "needs the Podman machine"]
 fn a_session_protects_what_the_design_says() {
     let root = project();
     let scratch = common::Scratch::new("protection");

@@ -67,6 +67,282 @@ fn unlock_all(dir: &Path) {
         .status();
 }
 
+/// Git writes below are confined to disposable repositories, never the source checkout.
+fn committed_git(root: &Path, args: &[&str]) -> Vec<u8> {
+    let output = fixture_git()
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=Export test",
+            "-c",
+            "user.email=export@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn committed_checkout() -> PathBuf {
+    let root = git_checkout();
+    fs::create_dir_all(root.join(".idea/nested")).unwrap();
+    fs::write(root.join(".idea/shared.xml"), b"committed\r\n\0").unwrap();
+    fs::write(root.join(".idea/deleted.xml"), "keep this").unwrap();
+    fs::write(root.join(".idea/nested/space name.xml"), "nested").unwrap();
+    fs::write(root.join(".idea/tool"), "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(root.join(".idea/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join(".gitattributes"), ".idea/* filter=export-test\n").unwrap();
+    committed_git(&root, &["add", "--", ".idea", ".gitattributes"]);
+    committed_git(&root, &["commit", "-qm", "fixture"]);
+    root
+}
+
+fn remove_committed_view(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            remove_committed_view(&entry.path());
+        }
+    }
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn committed_export_uses_head_not_local_files_index_or_filters() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = committed_checkout();
+    let base = scratch();
+    let destination = base.join("view");
+    let head = String::from_utf8(committed_git(&root, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    fs::write(root.join(".idea/shared.xml"), "local secret").unwrap();
+    fs::remove_file(root.join(".idea/deleted.xml")).unwrap();
+    fs::write(root.join(".idea/private.xml"), "untracked secret").unwrap();
+    committed_git(&root, &["add", "-u", "--", ".idea"]);
+    git_config(&root, "core.autocrlf", "true");
+    git_config(
+        &root,
+        "filter.export-test.smudge",
+        "touch filter-was-run; cat",
+    );
+    assert_eq!(
+        export_committed(&root, ".idea", &destination).unwrap(),
+        head
+    );
+    assert_eq!(
+        fs::read(destination.join("shared.xml")).unwrap(),
+        b"committed\r\n\0"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("deleted.xml")).unwrap(),
+        "keep this"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("nested/space name.xml")).unwrap(),
+        "nested"
+    );
+    assert!(!destination.join("private.xml").exists());
+    assert!(!root.join("filter-was-run").exists());
+    assert_eq!(
+        fs::read_to_string(root.join(".idea/shared.xml")).unwrap(),
+        "local secret"
+    );
+    assert!(!root.join(".idea/deleted.xml").exists());
+    for name in ["", "nested", "shared.xml", "tool"] {
+        let mode = fs::metadata(destination.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o222, 0, "{name} must not be writable");
+    }
+    assert_ne!(
+        fs::metadata(destination.join("tool"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    remove_committed_view(&destination);
+    fs::remove_dir_all(base).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn committed_export_ignores_working_tree_symlinks_and_absent_committed_folders() {
+    let root = committed_checkout();
+    let base = scratch();
+    fs::remove_dir_all(root.join(".idea")).unwrap();
+    symlink(&base, root.join(".idea")).unwrap();
+    let view = base.join("view");
+    export_committed(&root, ".idea", &view).unwrap();
+    assert!(view.join("shared.xml").is_file());
+    let empty = base.join("empty");
+    export_committed(&root, "local-only", &empty).unwrap();
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    remove_committed_view(&view);
+    remove_committed_view(&empty);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_refuses_committed_symlinks_without_publishing_a_view() {
+    let root = committed_checkout();
+    let base = scratch();
+    symlink("../../outside", root.join(".idea/link")).unwrap();
+    committed_git(&root, &["add", "--", ".idea/link"]);
+    committed_git(&root, &["commit", "-qm", "link"]);
+    let destination = base.join("view");
+    let message = export_committed(&root, ".idea", &destination)
+        .unwrap_err()
+        .0;
+    assert!(message.contains(".idea/link"), "{message}");
+    assert!(!destination.exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_refuses_submodules_without_publishing_a_view() {
+    let root = committed_checkout();
+    let base = scratch();
+    let head = String::from_utf8(committed_git(&root, &["rev-parse", "HEAD"])).unwrap();
+    committed_git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            head.trim(),
+            ".idea/submodule",
+        ],
+    );
+    committed_git(&root, &["commit", "-qm", "submodule"]);
+    let destination = base.join("view");
+    let message = export_committed(&root, ".idea", &destination)
+        .unwrap_err()
+        .0;
+    assert!(message.contains(".idea/submodule"), "{message}");
+    assert!(!destination.exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_refreshes_head_only_into_a_fresh_view() {
+    let root = committed_checkout();
+    let base = scratch();
+    let first = base.join("first");
+    let old = export_committed(&root, ".idea", &first).unwrap();
+    fs::write(root.join(".idea/shared.xml"), "next commit").unwrap();
+    committed_git(&root, &["add", "--", ".idea"]);
+    committed_git(&root, &["commit", "-qm", "next"]);
+    assert!(export_committed(&root, ".idea", &first).is_err());
+    assert_eq!(
+        fs::read(first.join("shared.xml")).unwrap(),
+        b"committed\r\n\0"
+    );
+    let second = base.join("second");
+    let new = export_committed(&root, ".idea", &second).unwrap();
+    assert_ne!(old, new);
+    assert_eq!(
+        fs::read_to_string(second.join("shared.xml")).unwrap(),
+        "next commit"
+    );
+    remove_committed_view(&first);
+    remove_committed_view(&second);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_refuses_unsafe_folders_and_destinations() {
+    let root = committed_checkout();
+    let base = scratch();
+    for folder in [
+        "",
+        ".",
+        "..",
+        "../.idea",
+        "/.idea",
+        ".idea/../other",
+        ".idea//nested",
+        ".idea\\nested",
+        ".GIT",
+        ".idea\nother",
+    ] {
+        let destination = base.join("unsafe");
+        assert!(
+            export_committed(&root, folder, &destination).is_err(),
+            "{folder:?}"
+        );
+        assert!(!destination.exists());
+    }
+    assert!(export_committed(&root, ".idea", &root.join("export")).is_err());
+    let existing = base.join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), "untouched").unwrap();
+    assert!(export_committed(&root, ".idea", &existing).is_err());
+    assert_eq!(
+        fs::read_to_string(existing.join("keep")).unwrap(),
+        "untouched"
+    );
+    let link = base.join("link");
+    symlink(&existing, &link).unwrap();
+    assert!(export_committed(&root, ".idea", &link).is_err());
+    assert!(export_committed(&root, ".idea", &link.join("view")).is_err());
+    assert!(!existing.join("view").exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_rejects_unsafe_committed_names_and_non_directory_rules() {
+    let root = committed_checkout();
+    let base = scratch();
+    fs::write(root.join(".idea/bad\nname"), "bad").unwrap();
+    committed_git(&root, &["add", "--", ".idea"]);
+    committed_git(&root, &["commit", "-qm", "unsafe name"]);
+    let destination = base.join("view");
+    assert!(export_committed(&root, ".idea", &destination).is_err());
+    assert!(!destination.exists());
+    assert!(export_committed(&root, ".gitattributes", &destination).is_err());
+    assert!(!destination.exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn committed_export_requires_a_commit_and_never_uses_an_existing_view() {
+    let root = git_checkout();
+    let base = scratch();
+    let destination = base.join("view");
+    let message = export_committed(&root, ".idea", &destination)
+        .unwrap_err()
+        .0;
+    assert!(message.contains("HEAD"), "{message}");
+    assert!(!destination.exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn finds_settings_roots_host_state_and_safety_nets() {
     let root = checkout();

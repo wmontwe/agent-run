@@ -7,6 +7,8 @@
 //! reuses that plan, so every container in the pod has the same protections, and is
 //! refused when the rules changed since: `agent restart <project>` recreates the pod.
 
+mod committed;
+
 use mountplan::Plan;
 use podman::{Namespace, Object, Podman, PodmanError};
 use sha2::{Digest, Sha256};
@@ -208,6 +210,43 @@ pub fn ensure(
     rules_hash: &str,
     setup: &Setup,
 ) -> Result<(Plan, Ready), PodError> {
+    ensure_committed(podman, project, fresh, rules_hash, setup, &[])
+}
+
+/// Like `ensure`, with committed-only views for selected explicit masks. Temporary exports
+/// are discarded on reuse or failure; only the created pod retains its sources.
+pub fn ensure_committed(
+    podman: &Podman,
+    project: &Project,
+    fresh: Plan,
+    rules_hash: &str,
+    setup: &Setup,
+    folders: &[String],
+) -> Result<(Plan, Ready), PodError> {
+    let prepared = committed::Prepared::new(fresh, folders, setup.state_dir, &project.id)?;
+    match ensure_prepared(podman, project, prepared.plan.clone(), rules_hash, setup) {
+        Ok(result @ (_, Ready::Created)) => {
+            prepared.retain();
+            Ok(result)
+        }
+        Ok(result) => {
+            prepared.discard()?;
+            Ok(result)
+        }
+        Err(e) => {
+            prepared.discard()?;
+            Err(e)
+        }
+    }
+}
+
+fn ensure_prepared(
+    podman: &Podman,
+    project: &Project,
+    fresh: Plan,
+    rules_hash: &str,
+    setup: &Setup,
+) -> Result<(Plan, Ready), PodError> {
     let plan_file = setup.state_dir.join(format!("{}.plan", project.id));
     if podman.exists(Object::Pod, &project.pod())? {
         let labels = podman.labels(Object::Pod, &project.pod())?;
@@ -219,15 +258,13 @@ pub fn ensure(
         if labels.get(PLAN_HASH) != Some(&stored.hash()) {
             return Err(PodError::PlanLost);
         }
+        if !committed::same_revisions(&stored, &fresh) {
+            return Err(PodError::Io("HEAD or the committed-mask view changed since this project's pod started; run `agent restart` in the project".into()));
+        }
         let unprotected = fresh
             .mounts
             .iter()
-            .filter(|m| {
-                !stored
-                    .mounts
-                    .iter()
-                    .any(|s| s.relative == m.relative && s.kind == m.kind)
-            })
+            .filter(|m| !stored.mounts.iter().any(|s| committed::same_mount(s, m)))
             .map(|m| m.relative.clone())
             .collect();
         return Ok((stored, Ready::Reused { unprotected }));
@@ -331,6 +368,7 @@ pub fn remove(podman: &Podman, project: &Project, setup: &Setup) -> Result<(), P
     if podman.exists(Object::Pod, &project.pod())? {
         podman.run(&["pod", "rm", "--force", "--time", "5", &project.pod()])?;
     }
+    committed::remove(setup.state_dir, &project.id)?;
     let plan_file = setup.state_dir.join(format!("{}.plan", project.id));
     match fs::remove_file(&plan_file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(&plan_file, e)),
@@ -432,6 +470,7 @@ pub fn recorded(state_dir: &Path) -> Vec<(String, PathBuf)> {
 
 /// Removes what this crate keeps of a project in the state folder: its record and stored plan.
 pub fn forget(state_dir: &Path, id: &str) -> Result<(), PodError> {
+    committed::remove(state_dir, id)?;
     for file in [
         state_dir.join("projects").join(id),
         state_dir.join(format!("{id}.plan")),
@@ -447,6 +486,61 @@ pub fn forget(state_dir: &Path, id: &str) -> Result<(), PodError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_view_cleanup_does_not_follow_links_or_touch_other_state() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let state =
+            std::env::temp_dir().join(format!("pod-committed-cleanup-{}", std::process::id()));
+        let view = state.join("app-12345678.committed/generation/view");
+        fs::create_dir_all(&view).unwrap();
+        let outside = state.join("unrelated");
+        fs::write(&outside, "keep").unwrap();
+        fs::write(view.join("shared.xml"), "committed").unwrap();
+        symlink(&outside, view.join("link")).unwrap();
+        fs::set_permissions(&view, fs::Permissions::from_mode(0o555)).unwrap();
+        committed::remove(&state, "app-12345678").unwrap();
+        assert!(!state.join("app-12345678.committed").exists());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(committed::remove(&state, "../unrelated").is_err());
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn failed_committed_preparation_removes_its_partial_state() {
+        let base =
+            std::env::temp_dir().join(format!("pod-committed-failure-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        let plan = Plan {
+            checkout: base.join("checkout"),
+            volume: "state".into(),
+            mounts: vec![mountplan::Mount {
+                relative: ".idea".into(),
+                kind: mountplan::Kind::ReadOnly,
+                host_ino: None,
+            }],
+        };
+        let state = base.join("state");
+        assert!(committed::Prepared::new(plan, &[".idea".into()], &state, "app-12345678").is_err());
+        assert!(!state.join("app-12345678.committed").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn absent_committed_masks_do_not_create_exports_or_require_git() {
+        let state =
+            std::env::temp_dir().join(format!("pod-committed-absent-{}", std::process::id()));
+        let plan = Plan {
+            checkout: state.join("checkout"),
+            volume: "state".into(),
+            mounts: vec![],
+        };
+        let prepared =
+            committed::Prepared::new(plan, &[".idea".into()], &state, "app-12345678").unwrap();
+        assert!(prepared.plan.mounts.is_empty());
+        assert!(!state.exists());
+    }
 
     #[test]
     fn names_projects_readably_and_uniquely() {

@@ -129,10 +129,11 @@ pub fn prepare(
         .map(engram::Engram::resolve)
         .transpose()?;
     let save_requests = paths.engram_requests(&project.id);
-    let rules_hash = mountplan::rules_hash(
+    let rules_hash = mountplan::rules_hash_with_committed(
         &policy.workspace.mask,
         &policy.workspace.read_only,
         &policy.workspace.private,
+        &policy.workspace.committed_mask,
     );
     progress.step("images", || images::ensure(&podman, &repository(), agent))?;
 
@@ -148,7 +149,7 @@ pub fn prepare(
                 // Before the pod: once its volumes exist, cleanup must know their checkout.
                 pod::record(&paths.state, &project).map_err(|e| e.to_string())?;
                 let setup = Setup { state_dir: &paths.state, helper_image: &image };
-                let (plan, ready) = pod::ensure(&podman, &project, fresh, &rules_hash, &setup).map_err(|e| e.to_string())?;
+                let (plan, ready) = pod::ensure_committed(&podman, &project, fresh, &rules_hash, &setup, &policy.workspace.committed_mask).map_err(|e| e.to_string())?;
                 if let Ready::Reused { unprotected } = &ready
                     && !unprotected.is_empty()
                 {

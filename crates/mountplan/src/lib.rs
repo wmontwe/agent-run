@@ -31,6 +31,8 @@ pub enum Kind {
     /// A folder hidden behind an empty read-only tmpfs that can be listed: a build walking the
     /// checkout finds it empty (Podman's own `mask` can't be listed, which fails the walk).
     Mask,
+    /// A masked folder replaced by a launcher-owned, committed-only directory.
+    Committed { source: PathBuf, commit: String },
     /// A single file agents read but can't change, as a regular file: builds read it (a mask's
     /// `/dev/null` is a device, which Gradle refuses as an input). Bypassed through another
     /// spelling on a case-insensitive checkout, so only for files without secrets.
@@ -225,6 +227,33 @@ fn depth(relative: &str) -> usize {
 }
 
 impl Plan {
+    /// Replaces an explicit mask with a fresh committed-only export outside the checkout.
+    /// The caller owns the destination's parent and the export's lifecycle.
+    pub fn export_committed(
+        &mut self,
+        relative: &str,
+        destination: &Path,
+    ) -> Result<(), PlanError> {
+        check_chars(&destination.display().to_string())?;
+        let mount = self.mounts.iter_mut().find(|m| m.relative == relative)
+            .ok_or_else(|| error(format!("{relative}: committed mask needs an existing masked folder; create it on the host and restart")))?;
+        if mount.kind != Kind::Mask {
+            return Err(error(format!(
+                "{relative}: committed contents can replace only a mask"
+            )));
+        }
+        let commit = workspace::export_committed(&self.checkout, relative, destination)
+            .map_err(|e| error(e.to_string()))?;
+        let meta = fs::symlink_metadata(destination)
+            .map_err(|e| error(format!("{}: {e}", destination.display())))?;
+        mount.host_ino = Some(meta.ino());
+        mount.kind = Kind::Committed {
+            source: destination.to_path_buf(),
+            commit,
+        };
+        Ok(())
+    }
+
     /// The container path of a mount: the same as on the host.
     pub fn target(&self, mount: &Mount) -> PathBuf {
         if mount.relative.is_empty() {
@@ -247,6 +276,10 @@ impl Plan {
                 Kind::ReadOnly | Kind::ReadOnlyFile => args.extend([
                     "--mount".to_owned(),
                     format!("type=bind,src={target},dst={target},ro"),
+                ]),
+                Kind::Committed { source, .. } => args.extend([
+                    "--mount".to_owned(),
+                    format!("type=bind,src={},dst={target},ro", source.display()),
                 ]),
                 Kind::Mask => args.extend([
                     "--mount".to_owned(),
@@ -296,12 +329,15 @@ impl Plan {
                 .map(|i| i.to_string())
                 .unwrap_or_else(|| "-".to_owned());
             let (kind, extra) = match &mount.kind {
-                Kind::Workspace => ("workspace", ""),
-                Kind::Pin => ("pin", ""),
-                Kind::ReadOnly => ("read-only", ""),
-                Kind::Mask => ("mask", ""),
-                Kind::ReadOnlyFile => ("read-only-file", ""),
-                Kind::Private { subpath } => ("private", subpath.as_str()),
+                Kind::Workspace => ("workspace", String::new()),
+                Kind::Pin => ("pin", String::new()),
+                Kind::ReadOnly => ("read-only", String::new()),
+                Kind::Mask => ("mask", String::new()),
+                Kind::ReadOnlyFile => ("read-only-file", String::new()),
+                Kind::Private { subpath } => ("private", subpath.clone()),
+                Kind::Committed { source, commit } => {
+                    ("committed", format!("{commit} {}", source.display()))
+                }
             };
             text.push_str(&format!("{kind}\t{}\t{ino}\t{extra}\n", mount.relative));
         }
@@ -329,6 +365,21 @@ impl Plan {
                 "pin" => Kind::Pin,
                 "read-only" => Kind::ReadOnly,
                 "mask" => Kind::Mask,
+                "committed" => {
+                    let (commit, source) = extra.split_once(' ').ok_or_else(|| bad(line))?;
+                    if !matches!(commit.len(), 40 | 64)
+                        || !commit.bytes().all(|c| c.is_ascii_hexdigit())
+                        || !Path::new(source).is_absolute()
+                        || ino == "-"
+                    {
+                        return Err(bad(line));
+                    }
+                    check_chars(source)?;
+                    Kind::Committed {
+                        source: PathBuf::from(source),
+                        commit: commit.to_owned(),
+                    }
+                }
                 "read-only-file" => Kind::ReadOnlyFile,
                 "private" => Kind::Private {
                     subpath: extra.to_owned(),
@@ -369,6 +420,24 @@ pub fn rules_hash(mask: &[String], read_only: &[String], private: &[String]) -> 
         private.join("\t")
     );
     hex(&Sha256::digest(text))
+}
+
+/// Retains the old rules identity when committed views are not enabled.
+pub fn rules_hash_with_committed(
+    mask: &[String],
+    read_only: &[String],
+    private: &[String],
+    committed: &[String],
+) -> String {
+    let base = rules_hash(mask, read_only, private);
+    if committed.is_empty() {
+        base
+    } else {
+        hex(&Sha256::digest(format!(
+            "{base}\ncommitted-mask\t{}\n",
+            committed.join("\t")
+        )))
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

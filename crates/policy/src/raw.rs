@@ -49,6 +49,8 @@ pub struct Mirror {
 pub struct Workspace {
     #[serde(default)]
     pub mask: Vec<String>,
+    #[serde(default, rename = "committed-mask")]
+    pub committed_mask: Vec<String>,
     #[serde(default, rename = "read-only")]
     pub read_only: Vec<String>,
     #[serde(default)]

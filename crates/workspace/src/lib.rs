@@ -5,10 +5,12 @@
 //! root, joined with `/`; the root itself is the empty string.
 
 mod android;
+mod committed;
 mod git;
 mod location;
 
 pub use android::sdk_dir;
+pub use committed::export_committed;
 pub use git::{check_config, check_git};
 pub use location::check_location;
 

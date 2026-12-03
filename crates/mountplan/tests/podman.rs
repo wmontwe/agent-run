@@ -230,13 +230,21 @@ fn run_gated(plan: &Plan, mount_args: Vec<String>) -> Outcome {
 }
 
 fn scenario(tamper: impl FnOnce(&Path, &mut Vec<String>)) -> Outcome {
+    scenario_plan(|_| {}, tamper)
+}
+
+fn scenario_plan(
+    prepare: impl FnOnce(&mut Plan),
+    tamper: impl FnOnce(&Path, &mut Vec<String>),
+) -> Outcome {
     // Rootless Podman can fail containers with keep-id that start at the same moment
     // (`crun: fchownat ... Invalid argument`), so the scenarios run one at a time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let root = checkout();
     let volume = unique("mountplan-state");
-    let plan = plan_for(&root, &volume);
+    let mut plan = plan_for(&root, &volume);
+    prepare(&mut plan);
     let mut args = plan.podman_args();
     tamper(&root, &mut args);
     let outcome = run_gated(&plan, args);
@@ -255,6 +263,58 @@ fn assert_blocked(outcome: &Outcome, expected: &str) {
         "expected {expected:?} in {:?}",
         outcome.problems
     );
+}
+
+fn committed_view(plan: &mut Plan) {
+    use std::os::unix::fs::MetadataExt;
+    let source = plan.checkout.parent().unwrap().join("committed-view");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("shared.xml"), "committed").unwrap();
+    let mount = plan
+        .mounts
+        .iter_mut()
+        .find(|m| m.relative == ".signing")
+        .unwrap();
+    mount.host_ino = Some(fs::metadata(&source).unwrap().ino());
+    mount.kind = mountplan::Kind::Committed {
+        source,
+        commit: "a".repeat(40),
+    };
+}
+
+#[test]
+#[ignore = "needs the Podman machine and localhost/agent-run-gate"]
+fn releases_a_read_only_committed_view() {
+    let outcome = scenario_plan(committed_view, |_, _| {});
+    assert!(outcome.released && outcome.ran, "{:?}", outcome.problems);
+}
+
+#[test]
+#[ignore = "needs the Podman machine and localhost/agent-run-gate"]
+fn refuses_a_committed_view_replaced_with_host_contents() {
+    let outcome = scenario_plan(committed_view, |root, args| {
+        let source = root.parent().unwrap().join("committed-view");
+        for arg in args {
+            *arg = arg.replace(
+                &format!("src={},", source.display()),
+                &format!("src={}/.signing,", root.display()),
+            );
+        }
+    });
+    assert_blocked(&outcome, "committed source");
+}
+
+#[test]
+#[ignore = "needs the Podman machine and localhost/agent-run-gate"]
+fn refuses_a_writable_committed_view() {
+    let outcome = scenario_plan(committed_view, |_, args| {
+        for arg in args {
+            if arg.contains("/committed-view,") {
+                *arg = arg.strip_suffix(",ro").unwrap().to_owned();
+            }
+        }
+    });
+    assert_blocked(&outcome, "read-write");
 }
 
 #[test]

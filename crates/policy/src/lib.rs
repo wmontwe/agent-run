@@ -52,6 +52,8 @@ pub struct Grants {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceRules {
     pub mask: Vec<String>,
+    /// Masked folders exposing only a read-only copy of their committed contents.
+    pub committed_mask: Vec<String>,
     pub read_only: Vec<String>,
     pub private: Vec<String>,
 }
@@ -234,6 +236,16 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
         }
     }
 
+    let mask = folders(&workspace.mask, "workspace.mask")?;
+    let committed_mask = folders(&workspace.committed_mask, "workspace.committed-mask")?;
+    for folder in &committed_mask {
+        if !mask.contains(folder) {
+            return Err(error(format!(
+                "workspace.committed-mask: {folder:?} must also appear in workspace.mask with the same spelling"
+            )));
+        }
+    }
+
     Ok(Policy {
         build_allow: destinations(&builds.allow, "builds.allow")?,
         project_allow: destinations(
@@ -246,7 +258,8 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
         )?,
         mirror_remotes: remotes(raw.mirror.map(|m| m.remotes).unwrap_or_default())?,
         workspace: WorkspaceRules {
-            mask: folders(&workspace.mask, "workspace.mask")?,
+            mask,
+            committed_mask,
             read_only: folders(&workspace.read_only, "workspace.read-only")?,
             private: folders(&workspace.private, "workspace.private")?,
         },

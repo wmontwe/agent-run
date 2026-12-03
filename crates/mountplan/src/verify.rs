@@ -74,6 +74,30 @@ pub fn verify(plan: &Plan, report: &Report) -> Vec<String> {
                     problems.push(format!("{name}: not the folder planned (inode differs)"));
                 }
             }
+            Kind::Committed { source, .. } => {
+                // The export must be on the checkout's file share: both the translated
+                // source root and inode/device must match, not just its visible contents.
+                let expected = committed_root(&plan.checkout, &workspace.root, source);
+                if mount.fs_type != workspace.fs_type
+                    || expected.as_deref() != Some(mount.root.as_str())
+                {
+                    problems.push(format!(
+                        "{name}: committed source {} {}",
+                        mount.fs_type, mount.root
+                    ));
+                }
+                if !mount.is_read_only() {
+                    problems.push(format!("{name}: committed view mounted read-write"));
+                }
+                if report.targets[index].map(|t| t.ino) != item.host_ino {
+                    problems.push(format!("{name}: committed folder differs (inode differs)"));
+                }
+                if report.targets[index].map(|t| t.dev) != report.targets[0].map(|t| t.dev)
+                    || report.targets[index].and_then(|t| t.entries).is_none()
+                {
+                    problems.push(format!("{name}: committed view must be a readable directory on the checkout's file share"));
+                }
+            }
             Kind::Mask => {
                 if mount.fs_type != "tmpfs" || !mount.is_read_only() {
                     problems.push(format!(
@@ -98,6 +122,28 @@ pub fn verify(plan: &Plan, report: &Report) -> Vec<String> {
         }
     }
     problems
+}
+
+/// Translate an outside bind source using the checkout's shared ancestor. Refuse sources
+/// whose share cannot be derived; never guess a root from the destination's name.
+fn committed_root(
+    checkout: &std::path::Path,
+    mounted: &str,
+    source: &std::path::Path,
+) -> Option<String> {
+    let common = checkout.ancestors().find(|p| source.starts_with(p))?;
+    let mut root = std::path::PathBuf::from(mounted);
+    for component in checkout.strip_prefix(common).ok()?.components().rev() {
+        if root.file_name()? != component.as_os_str() {
+            return None;
+        }
+        root.pop();
+    }
+    Some(
+        root.join(source.strip_prefix(common).ok()?)
+            .display()
+            .to_string(),
+    )
 }
 
 fn relative(checkout: &str, path: &str) -> String {
