@@ -13,8 +13,9 @@ use std::process::Command;
 /// The caller must own the parent and keep it inaccessible to untrusted writers, including
 /// during export and cleanup. Existing destinations are never reused or modified.
 ///
-/// Only regular committed files are accepted. Missing committed folders produce an empty
-/// view. No checkout filters are applied; local files and the index are never read.
+/// Only regular committed files are accepted. Missing committed folders, and repositories
+/// without commits ([`UNBORN`]), produce an empty view. No checkout filters are applied; local
+/// files and the index are never read.
 /// Returns the commit exported. A read-only directory mount must enforce container protection:
 /// file permissions alone do not stop the owner changing a file's mode.
 pub fn export_committed(
@@ -57,17 +58,18 @@ pub fn export_committed(
         )));
     }
 
-    let head = git_bytes(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let commit = String::from_utf8_lossy(&head).trim().to_owned();
-    if !object_id(&commit) {
-        return Err(error("git returned an invalid HEAD commit ID"));
-    }
-    let listing = git_bytes(
-        checkout,
-        &["ls-tree", "-r", "-z", "--full-tree", &commit, "--", folder],
-    )?;
-    // Validate every entry before creating anything. ls-tree -z leaves names unquoted.
-    let entries = entries(&listing, folder)?;
+    let (commit, entries) = match head_commit(checkout)? {
+        Some(commit) => {
+            let listing = git_bytes(
+                checkout,
+                &["ls-tree", "-r", "-z", "--full-tree", &commit, "--", folder],
+            )?;
+            // Validate every entry before creating anything. ls-tree -z leaves names unquoted.
+            let entries = entries(&listing, folder)?;
+            (commit, entries)
+        }
+        None => (UNBORN.to_owned(), Vec::new()),
+    };
     make_dir(destination)?;
     let mut directories = BTreeSet::new();
     let result = materialize(checkout, destination, &entries, &mut directories);
@@ -85,6 +87,32 @@ pub fn export_committed(
         return Err(failure);
     }
     Ok(commit)
+}
+
+/// The commit an export of a repository without commits reports: Git's null object ID, never a
+/// real commit, so the first commit changes it.
+const UNBORN: &str = "0000000000000000000000000000000000000000";
+
+/// HEAD's commit, or `None` while HEAD's branch has no commit yet (a fresh `git init`):
+/// nothing is committed. Any other failure, such as a HEAD naming a missing object, is an error.
+fn head_commit(checkout: &Path) -> Result<Option<String>, WorkspaceError> {
+    let failure = match git_bytes(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]) {
+        Ok(head) => {
+            let commit = String::from_utf8_lossy(&head).trim().to_owned();
+            if !object_id(&commit) {
+                return Err(error("git returned an invalid HEAD commit ID"));
+            }
+            return Ok(Some(commit));
+        }
+        Err(failure) => failure,
+    };
+    let Ok(branch) = git_bytes(checkout, &["symbolic-ref", "-q", "HEAD"]) else {
+        return Err(failure);
+    };
+    let branch = String::from_utf8_lossy(&branch).trim().to_owned();
+    let unborn = branch.starts_with("refs/heads/")
+        && git_bytes(checkout, &["show-ref", "--verify", "-q", &branch]).is_err();
+    if unborn { Ok(None) } else { Err(failure) }
 }
 
 struct Entry {

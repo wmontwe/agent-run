@@ -180,12 +180,12 @@ committed-mask = [".idea"]
 
 Each `committed-mask` entry must appear in `mask` with the same spelling. Absent host
 folders are skipped, just like ordinary masks; no host folders are created. Existing folders
-must pass the normal protected-path and IntelliJ reload checks. Exporting an existing folder
-requires a repository with a commit. Files absent from `HEAD` are hidden, including staged
-additions; local edits and staged changes are not copied. Container Git reflects this committed
-view, not the host's actual local changes: use host Git to inspect or commit IDE settings.
-The view removes false deletions when the index matches `HEAD`; it does not disguise real
-index differences. Git filters and line-ending checkout conversions are not applied.
+must pass the normal protected-path and IntelliJ reload checks. In a repository without a
+commit yet the view is empty until the first commit, which needs `agent restart`. Files absent
+from `HEAD` are hidden, including staged additions; local edits and staged changes are not
+copied. Container Git reflects this committed view, not the host's actual local changes: use
+host Git to inspect or commit IDE settings. The view removes false deletions when the index
+matches `HEAD`; it does not disguise real index differences. Git filters and line-ending checkout conversions are not applied.
 
 The launcher exports regular Git blobs into host state outside the checkout; symlinks,
 submodules and unsafe names are refused. Both agent and build containers receive the same

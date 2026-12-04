@@ -112,10 +112,12 @@ Keep trusted installation/configuration/tooling outside writable workspaces.
   A source whose shared-root identity cannot be established is refused, not guessed.
   Pods retain their original exports; later starts prepare and discard temporary exports to
   check the revision, and refuse a changed `HEAD` until restart. Multi-folder exports must
-  resolve to the same commit. Removal/rollback owns cleanup of these read-only host trees;
-  stale recorded projects remove them through `pod::forget`. Existing sessions are not
-  automatically refreshed when host Git changes. The host's local/index differences remain
-  authoritative: the container deliberately sees a different, committed-only working view.
+  resolve to the same commit. A repository without commits exports an empty view under Git's
+  null object ID, so its first commit counts as a changed `HEAD`. Removal/rollback owns cleanup
+  of these read-only host trees; stale recorded projects remove them through `pod::forget`.
+  Existing sessions are not automatically refreshed when host Git changes. The host's
+  local/index differences remain authoritative: the container deliberately sees a different,
+  committed-only working view.
 - Git metadata must be read-only independently of optional policy rules. Conflicting
   rules or physical/case aliases must not weaken that invariant.
 - Protect existing supported real host-agent configuration folders, host Gradle state,

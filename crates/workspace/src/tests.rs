@@ -202,6 +202,33 @@ fn committed_export_ignores_working_tree_symlinks_and_absent_committed_folders()
 }
 
 #[test]
+fn committed_export_of_a_repository_without_commits_is_empty() {
+    let root = git_checkout();
+    let base = scratch();
+    fs::create_dir_all(root.join(".idea")).unwrap();
+    fs::write(root.join(".idea/shared.xml"), "not committed").unwrap();
+    committed_git(&root, &["add", "--", ".idea"]);
+    let view = base.join("view");
+    assert_eq!(
+        export_committed(&root, ".idea", &view).unwrap(),
+        "0000000000000000000000000000000000000000"
+    );
+    assert_eq!(fs::read_dir(&view).unwrap().count(), 0);
+    remove_committed_view(&view);
+
+    // A HEAD naming a missing commit is still refused.
+    fs::write(
+        root.join(".git/HEAD"),
+        "1111111111111111111111111111111111111111\n",
+    )
+    .unwrap();
+    assert!(export_committed(&root, ".idea", &base.join("broken")).is_err());
+    assert!(!base.join("broken").exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn committed_export_refuses_committed_symlinks_without_publishing_a_view() {
     let root = committed_checkout();
     let base = scratch();
