@@ -343,9 +343,10 @@ impl Engram {
         )
     }
 
-    /// For agents that don't read `CLAUDE.local.md` by themselves: engram's entry point, as its
-    /// template tells Claude.
-    pub const INSTRUCTIONS: &str = "Read `AGENTS.local.md` in the project root as well: it holds this project's Engram context.";
+    /// For agents that read neither of engram's entry points by themselves (Gemini): the
+    /// generated `AGENTS.override.md`, or `CLAUDE.local.md` (the package's `AGENTS.md`) where the
+    /// project has an override of its own.
+    pub const INSTRUCTIONS: &str = "Read `AGENTS.override.md` in the project root if it starts with `<!-- engram:generated`: it holds the project's `AGENTS.md` followed by this project's Engram context. Otherwise read `CLAUDE.local.md` in the project root as well: it holds this project's Engram context.";
 
     /// Commits the context on the host if a session asked to save since the last commit:
     /// engram's own save, signed as the user's commits are; its output is captured, not shown,

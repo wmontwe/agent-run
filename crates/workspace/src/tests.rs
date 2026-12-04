@@ -582,62 +582,127 @@ fn checks_intellij_reload_setting() {
 }
 
 #[test]
-fn checks_engram_entries_are_locked_links_into_the_package() {
+fn checks_engrams_root_entries_are_locked_and_the_packages() {
     let base = scratch();
     let root = checkout();
     let package = base.join("engram/projects/p");
-    fs::create_dir_all(package.join(".claude")).unwrap();
-    fs::create_dir_all(package.join(".memory")).unwrap();
+    fs::create_dir_all(package.join(".claude/skills/engram-project")).unwrap();
     fs::write(package.join("AGENTS.md"), "").unwrap();
-    fs::write(base.join("claude-local.md"), "@AGENTS.local.md").unwrap();
-    symlink(package.join("AGENTS.md"), root.join("AGENTS.local.md")).unwrap();
-    symlink(base.join("claude-local.md"), root.join("CLAUDE.local.md")).unwrap();
-    symlink(package.join(".claude"), root.join(".claude")).unwrap();
-    symlink(package.join(".memory"), root.join(".memory")).unwrap();
-
-    assert!(
-        check_engram(&root, &package)
-            .unwrap_err()
-            .0
-            .contains("isn't locked")
-    );
-    for name in ["AGENTS.local.md", "CLAUDE.local.md", ".claude", ".memory"] {
-        lock(&root.join(name));
-    }
-    assert!(check_engram(&root, &package).is_ok());
-
-    // Package entries without their links: all named at once, with the command that fixes them.
     fs::write(package.join(".mcp.json"), "{}").unwrap();
-    fs::create_dir_all(package.join(".pi")).unwrap();
+    symlink(package.join("AGENTS.md"), root.join("CLAUDE.local.md")).unwrap();
+    symlink(package.join(".mcp.json"), root.join(".mcp.json")).unwrap();
+    fs::write(
+        root.join("AGENTS.override.md"),
+        "<!-- engram:generated package=p source=AGENTS.md sha256=00 -->\n# Project\n",
+    )
+    .unwrap();
+    // Links inside the project's own agent folder: read-only in containers, no lock needed.
+    fs::create_dir_all(root.join(".claude/skills")).unwrap();
+    symlink(
+        package.join(".claude/skills/engram-project"),
+        root.join(".claude/skills/engram-project"),
+    )
+    .unwrap();
+
     let e = check_engram(&root, &package).unwrap_err().0;
-    assert!(
-        e.contains(".mcp.json: missing") && e.contains(".pi: missing"),
-        "{e}"
-    );
+    for entry in ["CLAUDE.local.md", ".mcp.json", "AGENTS.override.md"] {
+        assert!(e.contains(&format!("{entry}: isn't locked")), "{e}");
+    }
+    assert!(!e.contains(".claude"), "{e}");
     let package_real = fs::canonicalize(&package).unwrap();
+    let engram = package_real
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("engram-core/bin/engram");
     assert!(
         e.contains(&format!(
-            "cd {} && {} stow",
+            "cd {} && {} sync",
             root.display(),
-            package_real
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("engram-core/bin/engram")
-                .display()
+            engram.display()
         )),
         "{e}"
     );
-    fs::remove_dir_all(package.join(".pi")).unwrap();
-    symlink(base.join("claude-local.md"), root.join(".mcp.json")).unwrap();
-    lock(&root.join(".mcp.json"));
+    for entry in ["CLAUDE.local.md", ".mcp.json", "AGENTS.override.md"] {
+        lock(&root.join(entry));
+    }
+    assert!(
+        check_engram(&root, &package).is_ok(),
+        "{:?}",
+        check_engram(&root, &package)
+    );
+
+    // Only the override: still connected. Neither: not.
+    unlock_all(&root);
+    fs::remove_file(root.join("CLAUDE.local.md")).unwrap();
+    for entry in [".mcp.json", "AGENTS.override.md"] {
+        lock(&root.join(entry));
+    }
+    assert!(
+        check_engram(&root, &package).is_ok(),
+        "{:?}",
+        check_engram(&root, &package)
+    );
+    unlock_all(&root);
+    fs::remove_file(root.join("AGENTS.override.md")).unwrap();
     assert!(
         check_engram(&root, &package)
             .unwrap_err()
             .0
-            .contains("doesn't link into")
+            .contains("neither")
     );
+
+    // The project's own files are its own, unlocked.
+    fs::write(root.join("CLAUDE.local.md"), "mine").unwrap();
+    fs::write(root.join("AGENTS.override.md"), "mine").unwrap();
+    assert!(
+        check_engram(&root, &package)
+            .unwrap_err()
+            .0
+            .contains("neither")
+    );
+    unlock_all(&root);
+}
+
+#[test]
+fn refuses_another_packages_entries_and_the_old_layout() {
+    let base = scratch();
+    let root = checkout();
+    let package = base.join("engram/projects/p");
+    let other = base.join("engram/projects/q");
+    for dir in [&package, &other] {
+        fs::create_dir_all(dir.join(".memory")).unwrap();
+        fs::write(dir.join("AGENTS.md"), "").unwrap();
+    }
+    symlink(other.join("AGENTS.md"), root.join("CLAUDE.local.md")).unwrap();
+    fs::write(
+        root.join("AGENTS.override.md"),
+        "<!-- engram:generated package=q source=AGENTS.md sha256=00 -->\n",
+    )
+    .unwrap();
+    let e = check_engram(&root, &package).unwrap_err().0;
+    assert!(
+        e.contains("CLAUDE.local.md: links into another package"),
+        "{e}"
+    );
+    assert!(
+        e.contains("AGENTS.override.md: generated for the package q"),
+        "{e}"
+    );
+
+    fs::remove_file(root.join("CLAUDE.local.md")).unwrap();
+    fs::remove_file(root.join("AGENTS.override.md")).unwrap();
+    symlink(package.join("AGENTS.md"), root.join("CLAUDE.local.md")).unwrap();
+    lock(&root.join("CLAUDE.local.md"));
+    symlink(package.join("AGENTS.md"), root.join("AGENTS.local.md")).unwrap();
+    symlink(package.join(".memory"), root.join(".memory")).unwrap();
+    fs::create_dir_all(package.join(".pi")).unwrap();
+    symlink(package.join(".pi"), root.join(".pi")).unwrap();
+    let e = check_engram(&root, &package).unwrap_err().0;
+    for old in ["AGENTS.local.md", ".memory", ".pi"] {
+        assert!(e.contains(&format!("{old}: engram's old layout")), "{e}");
+    }
     unlock_all(&root);
 }
 
@@ -744,7 +809,7 @@ fn a_projects_own_agent_configuration_is_read_only() {
     );
     assert!(
         !inspection.read_only.contains(&".pi".to_owned()),
-        "links are engram's"
+        "a link isn't: its target is outside the checkout"
     );
     assert!(
         !inspection.read_only.contains(&".codex".to_owned())
@@ -788,42 +853,6 @@ fn gradle_state_is_found_in_any_spelling() {
         "not also masked"
     );
     fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_projects_own_tool_folder_gets_engrams_skills_as_locked_links() {
-    let base = scratch();
-    let root = checkout();
-    let package = base.join("engram/projects/p");
-    fs::create_dir_all(package.join(".claude/skills/engram-project")).unwrap();
-    fs::write(package.join("AGENTS.md"), "").unwrap();
-    fs::write(base.join("claude-local.md"), "@AGENTS.local.md").unwrap();
-    symlink(package.join("AGENTS.md"), root.join("AGENTS.local.md")).unwrap();
-    symlink(base.join("claude-local.md"), root.join("CLAUDE.local.md")).unwrap();
-    for name in ["AGENTS.local.md", "CLAUDE.local.md"] {
-        lock(&root.join(name));
-    }
-    // The project's own .claude, with engram's skill linked into it.
-    fs::create_dir_all(root.join(".claude/skills")).unwrap();
-    fs::write(root.join(".claude/settings.json"), "{}").unwrap();
-    symlink(
-        package.join(".claude/skills/engram-project"),
-        root.join(".claude/skills/engram-project"),
-    )
-    .unwrap();
-    assert!(
-        check_engram(&root, &package)
-            .unwrap_err()
-            .0
-            .contains("isn't locked"),
-        "an unlocked skill link is refused"
-    );
-    lock(&root.join(".claude/skills/engram-project"));
-    assert!(
-        check_engram(&root, &package).is_ok(),
-        "{:?}",
-        check_engram(&root, &package)
-    );
 }
 
 #[test]

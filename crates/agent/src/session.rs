@@ -247,7 +247,7 @@ pub fn prepare(
                         relay::INSTRUCTIONS,
                         ::knowledge::INSTRUCTIONS,
                     ];
-                    if engram.is_some() && !cli.reads_claude_local() {
+                    if engram.is_some() && !cli.reads_engram_entry() {
                         instructions_extra.push(engram::Engram::INSTRUCTIONS);
                     }
                     if builds::uses_mise(checkout) {
@@ -552,12 +552,12 @@ fn offer_engram(
     let checkout = project.checkout.display();
     let command = format!("agent engram {}", package.display());
     let question = format!(
-        "agent-run: {checkout}'s AGENTS.local.md links into the engram package\n  {}\nUse it for this project, as `{command}` does?",
+        "agent-run: {checkout}'s CLAUDE.local.md links into the engram package\n  {}\nUse it for this project, as `{command}` does?",
         package.display()
     );
     let Some(yes) = crate::ask(&question)? else {
         eprintln!(
-            "agent-run: note: {checkout}'s AGENTS.local.md links into the engram package {}, which isn't declared; starting without engram. To use it: {command}",
+            "agent-run: note: {checkout}'s CLAUDE.local.md links into the engram package {}, which isn't declared; starting without engram. To use it: {command}",
             package.display()
         );
         return Ok(false);

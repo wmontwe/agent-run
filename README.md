@@ -472,7 +472,7 @@ agent is editing.
 | Gradle dependencies are unavailable | Add the project's repositories to `mirror.remotes`, then run `agent restart` before relaunching. This ends its active sessions. Arbitrary repository URLs are not automatically allowed. |
 | A required JDK/tool is unavailable | Check the image's tools, or declare the tool with mise (locked for linux-arm64, with a mirror remote for its download host) and use `mise-run`. |
 | Android SDK packages cannot install | Check the host SDK path and accepted licenses, then start another session to refresh copied licenses. |
-| engram fails to start/save | Check host installation, package path, built MCP server, immutable links, and host signing setup. |
+| engram fails to start/save | Check host installation, package path, that `engram sync` ran and locked the root entries, and host signing setup. After an engram update, the jars are outdated ("older than … src"): run any command through the context repository's launcher on the Mac, such as `./engram doctor` in `engram-work`, which rebuilds them. |
 | Workspace rules changed or an image is stale | Finish work, then run `agent restart`. This ends the project's sessions. |
 
 The launcher prints startup steps and errors to the terminal. Engram save summaries appear

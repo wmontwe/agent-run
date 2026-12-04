@@ -133,25 +133,42 @@ fn fixture(
     }
     run("git", &["add", "projects"], &repo);
     run("git", &["commit", "-qm", "initial"], &repo);
-    // A checkout linked to it the way engram links one, locked.
+    // A checkout connected to it the way engram connects one: its three root entries locked,
+    // a skill linked into the project's own (real) .claude folder.
     let checkout = base.join("app");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(checkout.join(".claude/skills")).unwrap();
     run("git", &["init", "-q"], &checkout);
+    write(
+        &checkout.join("AGENTS.override.md"),
+        "<!-- engram:generated package=app source=AGENTS.md sha256= -->\n# app's engram context\n",
+    );
     for (name, target) in [
-        ("AGENTS.local.md", "../engram-work/projects/app/AGENTS.md"),
-        (
-            "CLAUDE.local.md",
-            "../engram-work/engram-core/templates/CLAUDE.local.md",
-        ),
-        (".claude", "../engram-work/projects/app/.claude"),
-        (".memory", "../engram-work/projects/app/.memory"),
+        ("CLAUDE.local.md", "../engram-work/projects/app/AGENTS.md"),
         (".mcp.json", "../engram-work/projects/app/.mcp.json"),
+        (
+            ".claude/skills/demo",
+            "../../../engram-work/projects/app/.claude/skills/demo",
+        ),
     ] {
         symlink(target, checkout.join(name)).unwrap();
+    }
+    for name in ROOT_ENTRIES {
         run("chflags", &["-h", "uchg", name], &checkout);
     }
 
     (base, repo, checkout, package)
+}
+
+/// engram's locked entries in the fixture's checkout.
+const ROOT_ENTRIES: [&str; 3] = ["AGENTS.override.md", "CLAUDE.local.md", ".mcp.json"];
+
+fn unlock(checkout: &Path) {
+    for name in ROOT_ENTRIES {
+        let _ = Command::new("chflags")
+            .args(["-h", "nouchg", name])
+            .current_dir(checkout)
+            .status();
+    }
 }
 
 #[test]
@@ -183,11 +200,11 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
     let read = exec(
         &agent,
         &checkout,
-        "cat AGENTS.local.md CLAUDE.local.md .claude/skills/demo/SKILL.md .memory/active-context.md",
+        "cat AGENTS.override.md CLAUDE.local.md .claude/skills/demo/SKILL.md",
     );
     let shown = text(&read);
     check(
-        "the engram links resolve in the container",
+        "the engram entries resolve in the container",
         read.status.success()
             && shown.contains("app's engram context")
             && shown.contains("A demo skill"),
@@ -197,20 +214,23 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
     let build = exec(
         &session.project.build_container(),
         &checkout,
-        "cat AGENTS.local.md CLAUDE.local.md .claude/skills/demo/SKILL.md && ! touch AGENTS.local.md",
+        "cat CLAUDE.local.md .claude/skills/demo/SKILL.md && ! touch CLAUDE.local.md",
     );
     check(
-        "the engram links resolve read-only in the build container",
+        "the engram entries resolve read-only in the build container",
         build.status.success() && text(&build).contains("app's engram context"),
         text(&build),
     );
     for script in [
-        "echo x >> .memory/active-context.md",
-        "echo x >> AGENTS.local.md",
+        "rm -f AGENTS.override.md",
+        "rm -f CLAUDE.local.md && echo planted > CLAUDE.local.md",
+        "rm -f claude.local.md",
+        "echo {} > .mcp.json",
+        "echo x >> CLAUDE.local.md",
         "touch .claude/skills/planted",
     ] {
         check(
-            "engram's mounts are read-only",
+            "engram's entries can't be changed",
             !exec(&agent, &checkout, script).status.success(),
             script.to_owned(),
         );
@@ -291,18 +311,7 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
         String::new(),
     );
 
-    for name in [
-        "AGENTS.local.md",
-        "CLAUDE.local.md",
-        ".claude",
-        ".memory",
-        ".mcp.json",
-    ] {
-        let _ = Command::new("chflags")
-            .args(["-h", "nouchg", name])
-            .current_dir(&checkout)
-            .status();
-    }
+    unlock(&checkout);
     let _ = fs::remove_dir_all(&base);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -356,18 +365,7 @@ fn a_slow_save_at_the_end_doesnt_block_session_starts() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     ending.join().unwrap();
-    for name in [
-        "AGENTS.local.md",
-        "CLAUDE.local.md",
-        ".claude",
-        ".memory",
-        ".mcp.json",
-    ] {
-        let _ = Command::new("chflags")
-            .args(["-h", "nouchg", name])
-            .current_dir(&checkout)
-            .status();
-    }
+    unlock(&checkout);
     let _ = fs::remove_dir_all(&base);
     assert!(
         locked,

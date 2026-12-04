@@ -77,10 +77,12 @@ impl Agent {
         }
     }
 
-    /// Whether it reads a project's `CLAUDE.local.md` by itself, and so engram's entry point;
-    /// the others are told in their global instructions.
-    pub fn reads_claude_local(self) -> bool {
-        self == Agent::Claude
+    /// Whether it reads one of engram's entry points by itself: Claude Code its
+    /// `CLAUDE.local.md`, Codex and Pi its generated `AGENTS.override.md` (in place of the
+    /// project's `AGENTS.md`, which the override contains). The others are told in their global
+    /// instructions.
+    pub fn reads_engram_entry(self) -> bool {
+        self != Agent::Gemini
     }
 
     /// How to start the agent with the session's MCP servers. `home` is the agent's home on the

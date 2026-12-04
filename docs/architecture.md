@@ -149,7 +149,9 @@ Host-tool checks are part of this boundary:
 - Refuse Git configuration/includes/hooks and detectable command references depending on
   writable checkout paths. Physical resolution must account for missing tails, symlinks,
   `..` and replaceable traversal components. Command analysis is best-effort.
-- Validate required engram-owned links/targets and host-established immutable flags.
+- Validate engram's checkout entries: its three root entries (`AGENTS.override.md`, `CLAUDE.local.md`,
+  `.mcp.json`) belong to the declared package and carry engram's immutable flag, and engram's old
+  layout is gone. Links inside agent folders are protected by those folders' read-only mounts.
   agent-run does not install or activate engram or replace host project configuration.
 
 ## Containers and build state

@@ -205,7 +205,8 @@ conflicting private/mask rules or case aliases.
 
 Existing host Gradle state, Rust `target` folders, and supported real host-agent configuration folders receive
 automatic protection. Paths used as protected mount targets must not traverse symlinks.
-Engram-managed immutable links use their separate integration checks.
+Engram's three root entries (`AGENTS.override.md`, `CLAUDE.local.md`, `.mcp.json`) are single files, which a
+mount can't protect on a case-insensitive checkout; engram locks them, and agent-run checks the locks.
 
 Workspace-rule changes require `agent restart`, which ends active sessions in the
 project. A newly created matching folder may remain unprotected until restart even
@@ -453,14 +454,14 @@ Declare the existing package path from the checkout:
 
 ```sh
 cd ~/Projects/app
-agent engram ~/engram/projects/app   # checks the package and the links, then writes the policy
-agent engram                         # shows the declared package, or the one the links lead to
+agent engram ~/engram/projects/app   # checks the package and its entries, then writes the policy
+agent engram                         # shows the declared package, or the one CLAUDE.local.md leads to
 agent engram --off                   # removes the declaration
 ```
 
 `agent engram PACKAGE` refuses a package without engram-core's `bin/engram` (and a built CLI,
-which lists what the package's links resolve to), and a
-checkout whose links are missing, unlocked or lead elsewhere. It writes the same entry you
+which lists what the package's links resolve to), and a checkout whose engram entries are
+missing, unlocked, another package's or still in engram's old layout. It writes the same entry you
 can write by hand, keeping the policy's comments and layout:
 
 ```toml
@@ -473,15 +474,19 @@ never takes it from the checkout by itself: the package decides what containers 
 which save script runs on your Mac. A change applies to the next session; when the project's
 pod runs, `agent engram` tells you to run `agent restart` first.
 
-When a session starts in a checkout whose `AGENTS.local.md` links into a package that isn't
+When a session starts in a checkout whose `CLAUDE.local.md` links into a package that isn't
 declared, `agent <agent>` shows the package's path and asks whether to use it. Yes declares
 it, with the same checks as `agent engram PACKAGE`, and the start continues with engram; no
 starts without it and asks again next time. Without a terminal, it prints the `agent engram`
 command and starts without engram.
 
-The expected instructions/tool links must already exist and be locked by host engram
-setup. Agents receive instructions and skills read-only and make context changes through
-the engram tools. Save requests run engram's host-side save workflow with your signing
+`engram sync` on the Mac adds the checkout's entries: a generated `AGENTS.override.md` (read by
+Codex and Pi), a `CLAUDE.local.md` link (read by Claude Code; Gemini is told to read them), the
+package's MCP configurations and skills, each only where the project has nothing of its own. The
+three root entries must be locked; links inside agent folders don't need to be, since those folders
+are read-only in containers. Memory is reached only through the engram tools.
+Agents receive instructions and skills read-only and make context changes through the
+engram tools. Save requests run engram's host-side save workflow with your signing
 configuration. Ensure its signing/pinentry setup works on the Mac before using it.
 
 ## Applying changes

@@ -79,7 +79,8 @@ const BUILD_ROOT_FILES: [&str; 4] = [
 /// Inspects `checkout`, which must be canonical.
 /// Agent tools' project configuration (hooks, MCP servers, skills): host agents act on it, so a
 /// real folder of these at the root is read-only in containers, whatever the policy lists.
-/// Links are engram's, checked by [`check_engram`].
+/// A link there isn't (its target is outside the checkout); engram's old links to whole folders
+/// are refused by [`check_engram`].
 pub const AGENT_CONFIG: [&str; 8] = [
     ".agents", ".air", ".claude", ".codex", ".cursor", ".gemini", ".junie", ".pi",
 ];
@@ -260,113 +261,111 @@ fn walk(
     Ok(())
 }
 
-/// Engram's entries in the checkout root.
-pub const ENGRAM_LINKED: [&str; 8] = [
-    ".agents",
-    ".air",
-    ".claude",
-    ".codex",
-    ".junie",
-    ".mcp.json",
-    ".memory",
-    ".pi",
-];
-pub const ENGRAM_ENTRY_POINTS: [&str; 2] = ["AGENTS.local.md", "CLAUDE.local.md"];
+/// Engram's single-file entries at the checkout root. Host agents act on each (instructions,
+/// MCP servers), and a read-only mount can't protect a single file on a case-insensitive
+/// checkout, so engram locks them. Its other entries are links inside agent folders, which are
+/// read-only in containers as a project's agent configuration ([`AGENT_CONFIG`]).
+pub const ENGRAM_ROOT_ENTRIES: [&str; 3] = ["AGENTS.override.md", "CLAUDE.local.md", ".mcp.json"];
+/// What only engram's old layout put in a checkout; `engram sync` removes it.
+const ENGRAM_OLD_ENTRIES: [&str; 2] = ["AGENTS.local.md", ".memory"];
+/// The first line of engram's generated `AGENTS.override.md`.
+const ENGRAM_MARKER: &str = "<!-- engram:generated package=";
 
-/// Refuses an engram project whose entries aren't all locked links: an entry the package
-/// provides, and both entry points, must be symlinks with the immutable flag, so no
-/// container can replace one. `package` is the project's engram package.
+/// The package a generated `AGENTS.override.md` names, if engram generated it.
+fn override_package(path: &Path) -> Option<String> {
+    // A link is never engram's override (engram writes a file).
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let rest = text.lines().next()?.strip_prefix(ENGRAM_MARKER)?;
+    Some(rest.split(' ').next()?.to_owned())
+}
+
+/// Refuses an engram project whose root entries a container could replace: each of
+/// [`ENGRAM_ROOT_ENTRIES`] that is engram's (a link into the package, the override with its
+/// marker) must carry the immutable flag. Also refuses engram's old layout, entries of another
+/// package, and a checkout without any entry of this one. The project's own files are its
+/// own. `package` is the project's engram package.
 pub fn check_engram(checkout: &Path, package: &Path) -> Result<(), WorkspaceError> {
     let package = fs::canonicalize(package)
         .map_err(|e| error(format!("engram package {}: {e}", package.display())))?;
-    let expected = ENGRAM_ENTRY_POINTS.into_iter().chain(
-        ENGRAM_LINKED
-            .into_iter()
-            .filter(|name| fs::symlink_metadata(package.join(name)).is_ok()),
-    );
-    // Every problem at once: one `engram stow` fixes them all.
+    let name = package
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let projects = package.parent().unwrap_or(&package);
+    // Every problem at once: one `engram sync` fixes them all.
     let mut problems = Vec::new();
-    for name in expected {
-        let path = checkout.join(name);
+    // The old layout: links into the packages, for whole agent folders too.
+    for old in ENGRAM_OLD_ENTRIES.into_iter().chain(AGENT_CONFIG) {
+        let path = checkout.join(old);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+            && fs::canonicalize(&path).is_ok_and(|t| t.starts_with(projects))
+        {
+            problems.push(format!("{old}: engram's old layout"));
+        }
+    }
+    let mut connected = false;
+    for entry in ENGRAM_ROOT_ENTRIES {
+        let path = checkout.join(entry);
         let Ok(meta) = fs::symlink_metadata(&path) else {
-            problems.push(format!("{name}: missing (the package has it)"));
             continue;
         };
-        // The project's own tool folder: engram links only its skills into it (the folder is
-        // read-only in containers as a project's agent configuration).
-        if meta.is_dir() && AGENT_CONFIG.contains(&name) {
-            problems.extend(check_engram_skills(
-                &path,
-                &package.join(name).join("skills"),
-            ));
-            continue;
-        }
-        if !meta.file_type().is_symlink() {
-            problems.push(format!("{name}: not a link (engram's would replace it)"));
-            continue;
-        }
-        if name != "CLAUDE.local.md" {
-            let target = if name == "AGENTS.local.md" {
-                package.join("AGENTS.md")
-            } else {
-                package.join(name)
-            };
-            if fs::canonicalize(&path).ok() != fs::canonicalize(&target).ok() {
-                problems.push(format!("{name}: doesn't link into the package"));
-                continue;
+        let owned = if entry == "AGENTS.override.md" {
+            match override_package(&path) {
+                Some(p) if p == name => true,
+                Some(other) => {
+                    problems.push(format!("{entry}: generated for the package {other}"));
+                    continue;
+                }
+                None => false,
             }
+        } else if meta.file_type().is_symlink() {
+            match fs::canonicalize(&path) {
+                Ok(target) if target.starts_with(&package) => true,
+                Ok(target) if target.starts_with(projects) => {
+                    problems.push(format!(
+                        "{entry}: links into another package ({})",
+                        target.display()
+                    ));
+                    continue;
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if !owned {
+            continue;
+        }
+        if entry != ".mcp.json" {
+            connected = true;
         }
         if meta.st_flags() & UF_IMMUTABLE == 0 {
-            problems.push(format!("{name}: isn't locked"));
+            problems.push(format!("{entry}: isn't locked"));
         }
+    }
+    if !connected {
+        problems.push("neither CLAUDE.local.md nor AGENTS.override.md is the package's".to_owned());
     }
     if problems.is_empty() {
         return Ok(());
     }
     // engram's own command, from its repository: <repository>/projects/<package>.
-    let engram = package
+    let engram = projects
         .parent()
-        .and_then(Path::parent)
         .map(|repo| repo.join("engram-core/bin/engram"))
         .unwrap_or_else(|| PathBuf::from("engram"));
     Err(error(format!(
-        "{} isn't linked to its engram package {} the way engram links it:\n  {}\n\
-         Let engram recreate and lock the links, on this Mac:\n  cd {} && {} stow",
+        "{} isn't connected to its engram package {} the way engram connects it:\n  {}\n\
+         Let engram add and lock its entries, on this Mac:\n  cd {} && {} sync",
         checkout.display(),
         package.display(),
         problems.join("\n  "),
         checkout.display(),
         engram.display()
     )))
-}
-
-/// In a project's own tool folder, engram's skill links (those leading into the package's
-/// skills) must be locked like engram's other links.
-fn check_engram_skills(folder: &Path, package_skills: &Path) -> Vec<String> {
-    let Ok(package_skills) = fs::canonicalize(package_skills) else {
-        return Vec::new();
-    };
-    let mut problems = Vec::new();
-    for entry in fs::read_dir(folder.join("skills"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        let into_package =
-            fs::canonicalize(entry.path()).is_ok_and(|t| t.starts_with(&package_skills));
-        if meta.file_type().is_symlink() && into_package && meta.st_flags() & UF_IMMUTABLE == 0 {
-            let name = entry
-                .path()
-                .strip_prefix(folder.parent().unwrap_or(folder))
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| entry.path().display().to_string());
-            problems.push(format!("{name}: isn't locked"));
-        }
-    }
-    problems
 }
 
 const UF_IMMUTABLE: u32 = 0x2;

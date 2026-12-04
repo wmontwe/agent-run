@@ -246,7 +246,7 @@ pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Res
                 println!("No engram package is declared for {}.", checkout.display());
                 if let Some(package) = linked_package(checkout) {
                     println!(
-                        "Its AGENTS.local.md links into {0}; to use that package:\n  agent engram {0}",
+                        "Its CLAUDE.local.md links into {0}; to use that package:\n  agent engram {0}",
                         package.display()
                     );
                 }
@@ -278,18 +278,21 @@ pub fn engram(folder: &Path, change: Option<Option<&str>>, paths: &Paths) -> Res
     }
 }
 
-/// The engram package a checkout's `AGENTS.local.md` links into. Only a suggestion: the
-/// checkout is agent-writable, so its links never declare anything; a declaration checks the
-/// package and the links again, and the user decides.
+/// The engram package a checkout's `CLAUDE.local.md` links into (its `AGENTS.md`, in
+/// `<repository>/projects/<package>`), as engram finds it. Only a suggestion: the checkout is
+/// agent-writable, so its links never declare anything; a declaration checks the package and
+/// the entries again, and the user decides.
 pub fn linked_package(checkout: &Path) -> Option<PathBuf> {
-    fs::canonicalize(checkout.join("AGENTS.local.md"))
-        .ok()
-        .and_then(|target| target.parent().map(Path::to_path_buf))
+    let target = fs::canonicalize(checkout.join("CLAUDE.local.md")).ok()?;
+    let package = target.parent()?;
+    let is_package = target.file_name()? == "AGENTS.md"
+        && package.parent().is_some_and(|p| p.ends_with("projects"));
+    is_package.then(|| package.to_path_buf())
 }
 
 /// Declares `package` (canonical) as the project's engram package in the policy, checked first
 /// as a session start checks it: engram-core's command and what the package's links resolve
-/// to, the checkout's locked links.
+/// to, the checkout's locked root entries.
 pub fn declare_engram(
     podman: &Podman,
     project: &Project,
