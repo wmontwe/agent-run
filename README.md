@@ -451,7 +451,8 @@ agent is editing.
   against alternate spellings. `local.properties` is therefore accepted only with
   `sdk.dir` and `ndk.dir` entries. Agents and builds can read it but not change it. Do not
   store secrets there.
-- Disable IntelliJ's automatic Gradle reload before starting a session. An automatic host
+- Disable IntelliJ's automatic Gradle reload before starting a session (in a terminal, agent-run
+  offers to turn it off in `.idea/workspace.xml`). An automatic host
   sync could execute an agent-edited build script.
 - Keep the agent-run installation, policy/state, and host-executed tooling outside the
   writable workspace.
@@ -467,7 +468,7 @@ agent is editing.
 | Cargo cannot build the launcher | Check `rustc --version` and `cargo --version`. Rust 1.89+ is required. |
 | Podman is unavailable or rootful | Check `podman machine list`, start your machine, and verify rootless mode as above. |
 | A request or login is denied | Run `agent denied` and `agent policy show` on the host in the project. Add only the destination you intend to permit. |
-| IntelliJ reload check fails | Turn off Settings > Build Tools > "Reload project after changes in the build scripts". Masking `.idea` does not disable host reloads. |
+| IntelliJ reload check fails | Answer yes when agent-run offers to turn it off, or turn off Settings > Build Tools > "Reload project after changes in the build scripts". For new projects too: File > New Projects Setup > Settings for New Projects. If IntelliJ has the project open, turn it off there as well, or it may switch it back. Masking `.idea` does not disable host reloads. |
 | Gradle dependencies are unavailable | Add the project's repositories to `mirror.remotes`, then run `agent restart` before relaunching. This ends its active sessions. Arbitrary repository URLs are not automatically allowed. |
 | A required JDK/tool is unavailable | Check the image's tools, or declare the tool with mise (locked for linux-arm64, with a mirror remote for its download host) and use `mise-run`. |
 | Android SDK packages cannot install | Check the host SDK path and accepted licenses, then start another session to refresh copied licenses. |

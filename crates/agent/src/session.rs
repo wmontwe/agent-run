@@ -95,6 +95,7 @@ pub fn prepare(
     {
         policy = paths.load_policy()?;
     }
+    offer_ide_fix(checkout)?;
 
     progress.step("rootless Podman", || match podman.is_rootless() {
         Ok(true) => Ok(()),
@@ -567,6 +568,27 @@ fn offer_engram(
     }
     crate::approve::declare_engram(podman, project, package, paths)?;
     Ok(true)
+}
+
+/// IntelliJ's automatic Gradle reload, on for the checkout: the user decides at the terminal
+/// whether agent-run turns it off in `.idea/workspace.xml`. No, or no terminal, refuses the
+/// start as the check does.
+fn offer_ide_fix(checkout: &Path) -> Result<(), String> {
+    let Err(refusal) = workspace::check_ide(checkout) else {
+        return Ok(());
+    };
+    let question = format!(
+        "agent-run: {refusal}\nTurn it off for {} (in .idea/workspace.xml)? If IntelliJ has the project open, turn it off there too, or IntelliJ may switch it back.",
+        checkout.display()
+    );
+    match crate::ask(&question)? {
+        Some(true) => {
+            workspace::disable_ide_reload(checkout).map_err(|e| e.to_string())?;
+            eprintln!("agent-run: IntelliJ's Gradle reload is off for this project.");
+            Ok(())
+        }
+        _ => Err(refusal.to_string()),
+    }
 }
 
 /// Stores a session's root-owned file as a Podman secret of the session's name.

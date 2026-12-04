@@ -569,6 +569,16 @@ fn checks_intellij_reload_setting() {
     assert!(check_ide(&root).unwrap_err().0.contains("SELECTIVE"));
     fs::write(root.join(".idea/workspace.xml"), xml("NONE")).unwrap();
     assert!(check_ide(&root).is_ok());
+    // Turned off on the user's yes, the rest of the file kept.
+    fs::write(root.join(".idea/workspace.xml"), xml("SELECTIVE")).unwrap();
+    disable_ide_reload(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join(".idea/workspace.xml")).unwrap(),
+        xml("NONE")
+    );
+    fs::remove_file(root.join(".idea/workspace.xml")).unwrap();
+    disable_ide_reload(&root).unwrap();
+    assert!(check_ide(&root).is_ok());
 }
 
 #[test]

@@ -1,17 +1,19 @@
 //! Inspects a checkout before mount planning: which folders the rules name, where host build state is, and
 //! whether anything on the host would act on agent edits by itself.
 //!
-//! Nothing here changes the checkout. Paths in results are relative to the checkout
-//! root, joined with `/`; the root itself is the empty string.
+//! Nothing here changes the checkout, except [`disable_ide_reload`] on the user's yes. Paths in
+//! results are relative to the checkout root, joined with `/`; the root itself is the empty string.
 
 mod android;
 mod committed;
 mod git;
+mod ide;
 mod location;
 
 pub use android::sdk_dir;
 pub use committed::export_committed;
 pub use git::{check_config, check_git};
+pub use ide::{check_ide, disable_ide_reload};
 pub use location::check_location;
 
 use std::fmt;
@@ -256,30 +258,6 @@ fn walk(
         }
     }
     Ok(())
-}
-
-/// Refuses a checkout whose IntelliJ project reloads Gradle on external changes: agent
-/// edits to build scripts would then run on the host through a sync. Without `.idea/`
-/// there's nothing to check.
-pub fn check_ide(checkout: &Path) -> Result<(), WorkspaceError> {
-    if !checkout.join(".idea").is_dir() {
-        return Ok(());
-    }
-    let workspace = fs::read_to_string(checkout.join(".idea/workspace.xml")).unwrap_or_default();
-    let setting = workspace
-        .split("<component name=\"AutoImportSettings\">")
-        .nth(1)
-        .and_then(|component| component.split("</component>").next())
-        .and_then(|component| component.split("name=\"autoReloadType\" value=\"").nth(1))
-        .and_then(|rest| rest.split('"').next());
-    match setting {
-        Some("NONE") => Ok(()),
-        other => Err(error(format!(
-            "IntelliJ reloads the Gradle project on external changes ({}): agent edits to build scripts would run on the \
-             host. Set Settings > Build Tools > \"Reload project after changes in the build scripts\" to off.",
-            other.unwrap_or("default")
-        ))),
-    }
 }
 
 /// Engram's entries in the checkout root.

@@ -144,7 +144,8 @@ can remain unprotected until then and must be reported.
 
 Host-tool checks are part of this boundary:
 
-- Refuse automatic IntelliJ Gradle reload that could execute live agent edits on the host.
+- Refuse automatic IntelliJ Gradle reload that could execute live agent edits on the host;
+  on the user's yes at the terminal, turn it off in `.idea/workspace.xml`, changing nothing else.
 - Refuse Git configuration/includes/hooks and detectable command references depending on
   writable checkout paths. Physical resolution must account for missing tails, symlinks,
   `..` and replaceable traversal components. Command analysis is best-effort.
