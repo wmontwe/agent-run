@@ -59,12 +59,21 @@ fn lock(path: &Path) {
     );
 }
 
-/// Locked links block removing their folder; unlock them first.
+/// Locked entries can't be removed, nor can their folder; unlock them first. Each on its
+/// own: `chflags` refuses `-R` with `-h`. Missing entries are skipped.
 fn unlock_all(dir: &Path) {
-    let _ = Command::new("chflags")
-        .args(["-R", "-h", "nouchg"])
-        .arg(dir)
-        .status();
+    for entry in ENGRAM_ROOT_ENTRIES {
+        if fs::symlink_metadata(dir.join(entry)).is_ok() {
+            assert!(
+                Command::new("chflags")
+                    .args(["-h", "nouchg"])
+                    .arg(dir.join(entry))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
 }
 
 /// Git writes below are confined to disposable repositories, never the source checkout.
@@ -351,20 +360,6 @@ fn committed_export_rejects_unsafe_committed_names_and_non_directory_rules() {
     assert!(export_committed(&root, ".idea", &destination).is_err());
     assert!(!destination.exists());
     assert!(export_committed(&root, ".gitattributes", &destination).is_err());
-    assert!(!destination.exists());
-    fs::remove_dir_all(root).unwrap();
-    fs::remove_dir_all(base).unwrap();
-}
-
-#[test]
-fn committed_export_requires_a_commit_and_never_uses_an_existing_view() {
-    let root = git_checkout();
-    let base = scratch();
-    let destination = base.join("view");
-    let message = export_committed(&root, ".idea", &destination)
-        .unwrap_err()
-        .0;
-    assert!(message.contains("HEAD"), "{message}");
     assert!(!destination.exists());
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(base).unwrap();

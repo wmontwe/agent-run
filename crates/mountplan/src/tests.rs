@@ -247,6 +247,11 @@ fn round_trips_its_text_form_and_hashes_it() {
     );
 }
 
+/// A path as `/proc/self/mountinfo` writes it: a space is `\040`.
+fn escaped(path: &Path) -> String {
+    path.display().to_string().replace(' ', "\\040")
+}
+
 /// The report a container matching `plan` would give, as the gate prints it.
 fn report_for(plan: &Plan) -> String {
     let mut text = String::new();
@@ -269,7 +274,7 @@ fn report_for(plan: &Plan) -> String {
             Kind::Mask => format!("{index} 1 0:60 / {target} ro,relatime - tmpfs tmpfs ro"),
             Kind::Committed { source, .. } => format!(
                 "{index} 1 0:50 /host{} {target} ro,relatime - virtiofs share rw",
-                source.display()
+                escaped(source)
             ),
             Kind::Private { subpath } => format!(
                 "{index} 1 0:70 /containers/storage/volumes/state/_data/{subpath} {target} rw - xfs /dev/vda4 rw"
@@ -378,7 +383,7 @@ fn committed_views_refuse_wrong_sources_permissions_and_identity() {
         ),
         (
             good.replace(
-                &format!("/host{} {target}", source.display()),
+                &format!("/host{} {target}", escaped(source)),
                 &format!("/host/another {target}"),
             ),
             "committed source",
