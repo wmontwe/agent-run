@@ -26,7 +26,7 @@ FROM docker.io/library/eclipse-temurin:21-jdk@sha256:0a3f329821dcadf54b2a3033a15
 FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 AS jdk25
 
 # Pinned by digest (the multi-arch index), so a rebuild never picks up a changed base.
-FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # curl and unzip install the wrapper's distribution; git for builds that use it, and
 # openssh-client for its ssh-keygen (SSH-signed commits). The
 # Android SDK's Linux tools (aidl, aapt2) exist for x86_64 only; the Podman machine runs them
