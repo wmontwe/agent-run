@@ -1,7 +1,9 @@
-# The agent image needs the Cargo workspace (for the gate) and the agents' lockfiles.
+# The agent image needs the Cargo workspace (for the gate), the agents' lockfiles and Claude's
+# managed settings.
 *
 !Cargo.toml
 !Cargo.lock
 !crates
 !agents
+!image/claude-managed-settings.json
 crates/**/target

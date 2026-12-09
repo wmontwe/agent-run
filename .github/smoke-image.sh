@@ -32,6 +32,18 @@ case "$name" in
         cli=${name#agent-}
         run "/opt/agent/node_modules/.bin/$cli" --version
         run /bin/sh -c 'command -v cargo-run && command -v kotlin-run && ! command -v cargo && ! command -v rustc && ! command -v java'
+        if [ "$cli" = claude ]; then
+            # Claude can't publish: its managed settings turn the features off, out of the agent's reach.
+            run /bin/sh -ec '
+                settings=/etc/claude-code/managed-settings.json
+                test "$(stat -c %U "$settings")" = root
+                ! test -w "$settings"
+                jq -e ".enableArtifact == false and .disableClaudeAiConnectors == true and .disableRemoteControl == true" "$settings"
+                jq -e ".permissions.deny | index(\"Artifact\") and index(\"RemoteTrigger\") and index(\"SendToProject\")" "$settings"
+            '
+        else
+            run /bin/sh -c '! test -e /etc/claude-code'
+        fi
         ;;
     build)
         gate /usr/local/bin/agent-run-gate

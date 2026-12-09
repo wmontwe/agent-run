@@ -62,6 +62,7 @@ pub fn ensure(podman: &Podman, repository: &Path, agent_name: &str) -> Result<()
                 vec![
                     "image/Containerfile".to_owned(),
                     "image/Containerfile.ignore".to_owned(),
+                    "image/claude-managed-settings.json".to_owned(),
                     format!("agents/{agent_name}/package.json"),
                     format!("agents/{agent_name}/package-lock.json"),
                 ],

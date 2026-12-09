@@ -367,6 +367,16 @@ startup lock. Save summaries are printed when the session ends.
 - Sessions of one checkout share build state, localhost, displays and service exposure.
 - Allowed destinations can receive sensitive data. Revocation does not close established
   tunnels.
+- The agent's own API hosts are allowed destinations, and the proxy matches hosts, not paths.
+  Claude Code's features that send work to Anthropic's services (artifacts, claude.ai
+  connectors and projects, Remote Control, cloud scheduled tasks, push notifications,
+  non-essential traffic) are therefore turned off in the Claude image's managed settings
+  (`image/claude-managed-settings.json`, installed root-owned at
+  `/etc/claude-code/managed-settings.json`, above user and project settings), not at the
+  proxy. Settings and deny rules name features of the pinned version: review them when
+  Claude Code is updated. Still open: whatever the agent reads reaches its API; `WebSearch`
+  queries leave through Anthropic, not the proxy; a remote `Agent` and messages to existing
+  cloud sessions have no setting to turn them off.
 - Trusted installation/state must remain outside writable workspaces. Host/VM compromise
   and manually executing edited code are outside containment.
 

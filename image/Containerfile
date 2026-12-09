@@ -37,6 +37,16 @@ RUN cd /opt/agent \
     fi \
     && npm cache clean --force
 
+# Claude Code's features that send work to Anthropic's services (artifacts, claude.ai
+# connectors and projects, Remote Control, cloud tasks, push notifications) pass the proxy
+# through hosts Claude itself needs: managed settings (root-owned, above every user and project
+# setting) turn them off. Only the Claude image keeps the file.
+COPY image/claude-managed-settings.json /tmp/claude-managed-settings.json
+RUN if [ "$AGENT" = claude ]; then \
+      install -D -m 644 /tmp/claude-managed-settings.json /etc/claude-code/managed-settings.json; \
+    fi \
+    && rm /tmp/claude-managed-settings.json
+
 COPY --from=gate --chmod=755 /agent-run-gate /gradle-run /cargo-run /kotlin-run /mise-run /usr/local/bin/
 ENV PATH=/opt/agent/node_modules/.bin:$PATH \
     BROWSER=echo

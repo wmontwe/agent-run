@@ -1,0 +1,21 @@
+{
+  "enableArtifact": false,
+  "disableClaudeAiConnectors": true,
+  "disableRemoteControl": true,
+  "agentPushNotifEnabled": false,
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "permissions": {
+    "deny": [
+      "Artifact",
+      "ArtifactComments",
+      "ArtifactData",
+      "SendToProject",
+      "SendToProjectContext",
+      "DesignSync",
+      "RemoteTrigger",
+      "PushNotification"
+    ]
+  }
+}
