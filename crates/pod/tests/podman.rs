@@ -144,7 +144,8 @@ fn committed_views_are_reused_refreshed_and_cleaned_with_the_pod() {
     assert_eq!(
         ready,
         Ready::Reused {
-            unprotected: vec![]
+            unprotected: vec![],
+            changed: vec![],
         }
     );
     let exports = state_dir.join(format!("{}.committed", project.id));
@@ -158,20 +159,45 @@ fn committed_views_are_reused_refreshed_and_cleaned_with_the_pod() {
         "first"
     );
     assert!(!original.join("local.xml").exists());
+
+    // A commit that leaves the view's files alone: other sessions join as before.
+    fs::write(root.join("source.txt"), "work").unwrap();
+    committed_git(&root, &["add", "--", "source.txt"]);
+    committed_git(&root, &["commit", "-qm", "work"]);
+    let join = || {
+        pod::ensure_committed(
+            &podman,
+            &project,
+            fresh_plan(&root, &project),
+            "committed-rules",
+            &setup,
+            &folders,
+        )
+        .unwrap()
+    };
+    let (reused, ready) = join();
+    assert_eq!(reused, first);
+    assert_eq!(
+        ready,
+        Ready::Reused {
+            unprotected: vec![],
+            changed: vec![],
+        }
+    );
+
+    // One that changes them: they join too, told the view shows the pod's files.
     fs::write(root.join(".idea/shared.xml"), "second").unwrap();
     committed_git(&root, &["add", "--", ".idea/shared.xml"]);
     committed_git(&root, &["commit", "-qm", "second"]);
-    let message = pod::ensure_committed(
-        &podman,
-        &project,
-        fresh_plan(&root, &project),
-        "committed-rules",
-        &setup,
-        &folders,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("agent restart"), "{message}");
+    let (reused, ready) = join();
+    assert_eq!(reused, first);
+    assert_eq!(
+        ready,
+        Ready::Reused {
+            unprotected: vec![],
+            changed: strings(&[".idea"]),
+        }
+    );
     assert_eq!(fs::read_dir(&exports).unwrap().count(), 1);
     assert_eq!(
         fs::read_to_string(original.join("shared.xml")).unwrap(),
@@ -263,7 +289,8 @@ fn creates_reuses_refuses_and_removes_a_pod() {
     assert_eq!(
         ready,
         Ready::Reused {
-            unprotected: strings(&[".idea"])
+            unprotected: strings(&[".idea"]),
+            changed: vec![],
         }
     );
 

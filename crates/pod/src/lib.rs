@@ -190,6 +190,9 @@ pub enum Ready {
     /// protect that its plan doesn't cover, until the pod is recreated.
     Reused {
         unprotected: Vec<String>,
+        /// Committed views whose files were committed anew since the pod started: the pod
+        /// still shows the old ones until it's recreated.
+        changed: Vec<String>,
     },
 }
 
@@ -258,16 +261,20 @@ fn ensure_prepared(
         if labels.get(PLAN_HASH) != Some(&stored.hash()) {
             return Err(PodError::PlanLost);
         }
-        if !committed::same_revisions(&stored, &fresh) {
-            return Err(PodError::Io("HEAD or the committed-mask view changed since this project's pod started; run `agent restart` in the project".into()));
-        }
         let unprotected = fresh
             .mounts
             .iter()
             .filter(|m| !stored.mounts.iter().any(|s| committed::same_mount(s, m)))
             .map(|m| m.relative.clone())
             .collect();
-        return Ok((stored, Ready::Reused { unprotected }));
+        let changed = committed::changed(&stored, &fresh);
+        return Ok((
+            stored,
+            Ready::Reused {
+                unprotected,
+                changed,
+            },
+        ));
     }
 
     if !podman.exists(Object::Network, &project.network())? {
@@ -524,6 +531,49 @@ mod tests {
         let state = base.join("state");
         assert!(committed::Prepared::new(plan, &[".idea".into()], &state, "app-12345678").is_err());
         assert!(!state.join("app-12345678.committed").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn committed_views_count_as_changed_only_when_their_files_differ() {
+        use std::os::unix::fs::PermissionsExt;
+        let base =
+            std::env::temp_dir().join(format!("pod-committed-changed-{}", std::process::id()));
+        let plan = |source: &Path| Plan {
+            checkout: base.join("checkout"),
+            volume: "state".into(),
+            mounts: vec![mountplan::Mount {
+                relative: ".idea".into(),
+                kind: mountplan::Kind::Committed {
+                    source: source.to_path_buf(),
+                    commit: "a".repeat(40),
+                },
+                host_ino: None,
+            }],
+        };
+        let (old, new) = (base.join("old"), base.join("new"));
+        for dir in [&old, &new] {
+            fs::create_dir_all(dir.join("nested")).unwrap();
+            fs::write(dir.join("nested/shared.xml"), "same").unwrap();
+        }
+        let stored = plan(&old);
+        assert!(committed::changed(&stored, &plan(&new)).is_empty());
+        fs::write(new.join("nested/shared.xml"), "other").unwrap();
+        assert_eq!(committed::changed(&stored, &plan(&new)), [".idea"]);
+        fs::write(new.join("nested/shared.xml"), "same").unwrap();
+        fs::set_permissions(
+            new.join("nested/shared.xml"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert_eq!(committed::changed(&stored, &plan(&new)), [".idea"]);
+        fs::set_permissions(
+            new.join("nested/shared.xml"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        fs::write(new.join("added.xml"), "").unwrap();
+        assert_eq!(committed::changed(&stored, &plan(&new)), [".idea"]);
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -151,10 +151,13 @@ pub fn prepare(
                 pod::record(&paths.state, &project).map_err(|e| e.to_string())?;
                 let setup = Setup { state_dir: &paths.state, helper_image: &image };
                 let (plan, ready) = pod::ensure_committed(&podman, &project, fresh, &rules_hash, &setup, &policy.workspace.committed_mask).map_err(|e| e.to_string())?;
-                if let Ready::Reused { unprotected } = &ready
-                    && !unprotected.is_empty()
-                {
-                    eprintln!("agent-run: not protected until `agent restart` (the pod started before they existed): {}", unprotected.join(", "));
+                if let Ready::Reused { unprotected, changed } = &ready {
+                    if !unprotected.is_empty() {
+                        eprintln!("agent-run: not protected until `agent restart` (the pod started before they existed): {}", unprotected.join(", "));
+                    }
+                    if !changed.is_empty() {
+                        eprintln!("agent-run: {} show the files committed when the pod started; `agent restart` refreshes them once no session runs", changed.join(", "));
+                    }
                 }
                 Ok(plan)
             })?;

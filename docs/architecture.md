@@ -110,14 +110,14 @@ Keep trusted installation/configuration/tooling outside writable workspaces.
   Plans retain the source path, inode and commit. The gate checks the translated source root,
   checkout-share filesystem/device, inode, directory readability and read-only mount option.
   A source whose shared-root identity cannot be established is refused, not guessed.
-  Pods retain their original exports; later starts prepare and discard temporary exports to
-  check the revision, and refuse a changed `HEAD` until restart. Multi-folder exports must
-  resolve to the same commit. A repository without commits exports an empty view under Git's
-  null object ID, so its first commit counts as a changed `HEAD`. Removal/rollback owns cleanup
-  of these read-only host trees; stale recorded projects remove them through `pod::forget`.
-  Existing sessions are not automatically refreshed when host Git changes. The host's
-  local/index differences remain authoritative: the container deliberately sees a different,
-  committed-only working view.
+  Pods retain their original exports; later sessions prepare and discard temporary exports to
+  compare their files with the pod's, and join with a warning when they differ: the view stays
+  as of the pod's start until restart. Commits that leave a view's files alone go unnoticed.
+  Multi-folder exports must resolve to the same commit. A repository without commits exports an
+  empty view under Git's null object ID. Removal/rollback owns cleanup of these read-only
+  host trees; stale recorded projects remove them through `pod::forget`. Existing sessions are
+  not automatically refreshed when host Git changes. The host's local/index differences remain
+  authoritative: the container deliberately sees a different, committed-only working view.
 - Git metadata must be read-only independently of optional policy rules. Conflicting
   rules or physical/case aliases must not weaken that invariant.
 - Protect existing supported real host-agent configuration folders, host Gradle state,

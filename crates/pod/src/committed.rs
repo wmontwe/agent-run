@@ -109,25 +109,69 @@ impl Drop for Prepared {
     }
 }
 
+/// Whether `a` covers `b`'s folder as planned. A committed view covers it whatever commit it
+/// shows: [`changed`] tells whether its files are still the committed ones.
 pub(super) fn same_mount(a: &Mount, b: &Mount) -> bool {
     a.relative == b.relative
         && match (&a.kind, &b.kind) {
-            (Kind::Committed { commit: a, .. }, Kind::Committed { commit: b, .. }) => a == b,
+            (Kind::Committed { .. }, Kind::Committed { .. }) => true,
             _ => a.kind == b.kind,
         }
 }
 
-pub(super) fn same_revisions(a: &Plan, b: &Plan) -> bool {
-    let revisions = |plan: &Plan| {
-        plan.mounts
-            .iter()
-            .filter_map(|m| match &m.kind {
-                Kind::Committed { commit, .. } => Some((m.relative.clone(), commit.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+/// The committed views whose files differ between the pod's exports (`stored`) and a fresh
+/// export (`fresh`): their folders. Commits that leave a view's files alone don't count, so
+/// ordinary commits during a session go unnoticed.
+pub(super) fn changed(stored: &Plan, fresh: &Plan) -> Vec<String> {
+    let source = |plan: &Plan, relative: &str| {
+        plan.mounts.iter().find_map(|m| match &m.kind {
+            Kind::Committed { source, .. } if m.relative == relative => Some(source.clone()),
+            _ => None,
+        })
     };
-    revisions(a) == revisions(b)
+    fresh
+        .mounts
+        .iter()
+        .filter(|m| matches!(m.kind, Kind::Committed { .. }))
+        .filter(
+            |m| match (source(stored, &m.relative), source(fresh, &m.relative)) {
+                (Some(old), Some(new)) => !same_files(&old, &new),
+                _ => false,
+            },
+        )
+        .map(|m| m.relative.clone())
+        .collect()
+}
+
+/// Whether two exports hold the same files: names, contents and executable bits. An
+/// unreadable one counts as different.
+fn same_files(a: &Path, b: &Path) -> bool {
+    fn listing(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(PathBuf, Option<Vec<u8>>, bool)>,
+    ) -> Option<()> {
+        for entry in fs::read_dir(dir).ok()? {
+            let path = entry.ok()?.path();
+            let meta = fs::symlink_metadata(&path).ok()?;
+            let relative = path.strip_prefix(root).ok()?.to_path_buf();
+            if meta.is_dir() {
+                out.push((relative, None, false));
+                listing(root, &path, out)?;
+            } else {
+                let executable = meta.permissions().mode() & 0o111 != 0;
+                out.push((relative, Some(fs::read(&path).ok()?), executable));
+            }
+        }
+        Some(())
+    }
+    let read = |root: &Path| {
+        let mut out = Vec::new();
+        listing(root, root, &mut out)?;
+        out.sort();
+        Some(out)
+    };
+    matches!((read(a), read(b)), (Some(x), Some(y)) if x == y)
 }
 
 fn root(state: &Path, id: &str) -> Result<PathBuf, PodError> {
