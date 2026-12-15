@@ -10,3 +10,5 @@ description = "The knowledge folder's GitHub repositories: one commit each, chec
 policy = { path = "../policy" }
 # Reads and edits knowledge.toml, keeping the user's comments and layout.
 toml_edit.workspace = true
+# Orders release tags, to offer newer ones than a pinned tag.
+semver.workspace = true

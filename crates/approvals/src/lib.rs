@@ -310,6 +310,58 @@ fn child<'t>(
     }
 }
 
+/// Moves a renamed checkout's table, `projects."<old>"`, to its new path, with everything in
+/// it and its comments; `None` if the old path has none. Refused when the new path has a table
+/// already: merging two is the user's call.
+pub fn policy_move_project(
+    text: &str,
+    old: &Path,
+    new: &Path,
+    home: &Path,
+) -> Result<Option<String>, ApprovalError> {
+    let mut doc = parse(text)?;
+    let root = doc.as_table_mut() as &mut dyn TableLike;
+    let Some(projects) = child(root, "projects", false, Style::Implicit, "projects")? else {
+        return Ok(None);
+    };
+    let old_key = project_key(projects, old, home)?;
+    if projects.get(&old_key).is_none() {
+        return Ok(None);
+    }
+    let new_key = project_key(projects, new, home)?;
+    if projects.get(&new_key).is_some() {
+        return Err(error(format!(
+            "projects.\"{new_key}\" exists already; merge projects.\"{old_key}\" into it by hand"
+        )));
+    }
+    let table = projects.remove(&old_key).expect("present");
+    projects.insert(&new_key, table);
+    Ok(Some(doc.to_string()))
+}
+
+/// The project's table as the policy writes it, header included; `None` if it has none.
+pub fn policy_project_table(
+    text: &str,
+    checkout: &Path,
+    home: &Path,
+) -> Result<Option<String>, ApprovalError> {
+    let mut doc = parse(text)?;
+    let root = doc.as_table_mut() as &mut dyn TableLike;
+    let Some(projects) = child(root, "projects", false, Style::Implicit, "projects")? else {
+        return Ok(None);
+    };
+    let key = project_key(projects, checkout, home)?;
+    let Some(table) = projects.get(&key).cloned() else {
+        return Ok(None);
+    };
+    let mut outer = Table::new();
+    outer.set_implicit(true);
+    outer.insert(&key, table);
+    let mut alone = DocumentMut::new();
+    alone.insert("projects", Item::Table(outer));
+    Ok(Some(alone.to_string().trim().to_owned()))
+}
+
 /// The key of the project's table: the existing one naming `checkout`, or a new one.
 fn project_key(
     projects: &dyn TableLike,

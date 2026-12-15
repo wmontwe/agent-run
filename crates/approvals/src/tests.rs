@@ -449,3 +449,50 @@ fn refuses_an_engram_value_that_isnt_a_path() {
         "{error}"
     );
 }
+
+#[test]
+fn moves_a_renamed_checkouts_table_with_its_comments() {
+    let home = Path::new(HOME);
+    let (old, new) = (
+        Path::new("/Users/me/Projects/tmc"),
+        Path::new("/Users/me/Projects/tmc-app"),
+    );
+    let text = policy_move_project(POLICY, old, new, home)
+        .unwrap()
+        .unwrap();
+    assert!(text.contains("[projects.\"~/Projects/tmc-app\"]"), "{text}");
+    assert!(!text.contains("[projects.\"~/Projects/tmc\"]"), "{text}");
+    assert!(
+        text.contains("# an approved destination") && text.contains("# One table per project.")
+    );
+    let moved = valid(&text);
+    assert_eq!(
+        moved.for_project(new).engram,
+        Some(Path::new("/Users/me/engram/tmc"))
+    );
+    assert_eq!(moved.for_project(old).engram, None);
+
+    // Nothing to move, and a new path that has a table already.
+    assert_eq!(policy_move_project(&text, old, new, home).unwrap(), None);
+    let both = format!("{POLICY}\n[projects.\"~/Projects/tmc-app\"]\nengram = \"~/engram/x\"\n");
+    let message = policy_move_project(&both, old, new, home)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("by hand"), "{message}");
+}
+
+#[test]
+fn shows_a_projects_table_as_the_policy_writes_it() {
+    let home = Path::new(HOME);
+    let table = policy_project_table(POLICY, Path::new("/Users/me/Projects/tmc"), home)
+        .unwrap()
+        .unwrap();
+    assert!(table.contains("[projects.\"~/Projects/tmc\"]"), "{table}");
+    assert!(table.contains("engram = \"~/engram/tmc\""), "{table}");
+    assert!(table.contains("example.org"), "{table}");
+    assert!(!table.contains("[workspace]"), "{table}");
+    assert_eq!(
+        policy_project_table(POLICY, Path::new("/Users/me/Projects/other"), home).unwrap(),
+        None
+    );
+}

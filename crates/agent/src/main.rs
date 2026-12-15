@@ -18,13 +18,16 @@
 //! agent cleanup [--unknown ID...]   remove what projects whose checkout is gone left behind
 //!                                   (volumes, state) and images rebuilds left; asks first
 //! agent cleanup --here       reset this project: its volumes and state; asks first
+//! agent moved OLD            after renaming or moving the checkout: its sessions and policy
+//!                            table, filed under the old path, follow it; asks first
 //! agent uninstall [--all]    remove everything agent-run keeps in Podman and its state;
 //!                            --all also the configuration and the agents' homes; asks first
 //! agent knowledge [list]     the GitHub repositories in the knowledge folder (/knowledge)
 //! agent knowledge add OWNER/REPO[@REF]   check out one commit of it (a tag, branch or full
 //!                                        commit; the default branch without one)
 //! agent knowledge remove OWNER/REPO      its folder and its policy entry; asks first
-//! agent knowledge update OWNER/REPO | --all   branches to their latest commit
+//! agent knowledge update OWNER/REPO | --all   branches to their latest commit; offers newer
+//!                                         releases of pinned tags
 //! ```
 //!
 //! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
@@ -37,6 +40,7 @@ use agent::Paths;
 use agent::approve;
 use agent::cleanup;
 use agent::knowledge;
+use agent::moved;
 use agent::session;
 use approvals::Scope;
 use std::path::PathBuf;
@@ -60,6 +64,7 @@ fn main() -> ExitCode {
             done(paths().and_then(|p| cleanup::cleanup(&p, ids)))
         }
         ["cleanup", "--here"] => done(here().and_then(|c| cleanup::reset(&paths()?, &c))),
+        ["moved", old] if !old.starts_with('-') => done(here().and_then(|c| moved::moved(&c, old))),
         ["uninstall"] => done(paths().and_then(|p| cleanup::uninstall(&p, false))),
         ["uninstall", "--all"] => done(paths().and_then(|p| cleanup::uninstall(&p, true))),
         ["knowledge"] | ["knowledge", "list"] => done(paths().and_then(|p| knowledge::list(&p))),
@@ -105,7 +110,7 @@ fn main() -> ExitCode {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
+            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | moved OLD | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
             names.join("|")
         )),
     };

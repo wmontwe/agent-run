@@ -4,9 +4,11 @@
 
 use crate::{Paths, ask};
 use ::cleanup::human;
-use ::knowledge::{Entry, Git, folder, index, parse_spec, size};
+use ::knowledge::{Entry, Git, folder, index, is_commit, newer_tags, parse_spec, size};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn github(paths: &Paths) -> PathBuf {
     paths.knowledge.join("github")
@@ -202,8 +204,72 @@ pub fn remove(paths: &Paths, repo: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How many repositories are checked or fetched at once: each is a Git process waiting on GitHub.
+const PARALLEL: usize = 8;
+
+/// One repository's result: its index in the list, and a newer release to offer.
+type Checked = (usize, Result<Option<Newer>, String>);
+
+/// A release newer than a pinned tag: the newest, and how many there are.
+struct Newer {
+    tag: String,
+    commit: String,
+    count: usize,
+}
+
+/// The commit `reference` names now and, for a release tag, a newer release. One request for a
+/// tag (its repository's tags), else the ref alone. Refs without digits are branches like `main`.
+fn look_up(git: &Git, repo: &str, reference: &str) -> Result<(String, Option<Newer>), String> {
+    if is_commit(reference) {
+        return Ok((reference.to_lowercase(), None));
+    }
+    if !reference.contains(|c: char| c.is_ascii_digit()) {
+        return Ok((git.resolve(repo, reference)?, None));
+    }
+    let tags = git.tags(repo)?;
+    let Some((_, commit)) = tags.iter().find(|(name, _)| name == reference) else {
+        return Ok((git.resolve(repo, reference)?, None));
+    };
+    let newer = newer_tags(reference, tags.iter().map(|(name, _)| name.as_str()));
+    let newer = newer.first().and_then(|tag| {
+        let (_, commit) = tags.iter().find(|(name, _)| name == tag)?;
+        Some(Newer {
+            tag: (*tag).to_owned(),
+            commit: commit.clone(),
+            count: newer.len(),
+        })
+    });
+    Ok((commit.clone(), newer))
+}
+
+/// Checks out `commit` unless it's there already; what to print.
+fn bring(
+    git: &Git,
+    github: &Path,
+    repo: &str,
+    reference: &str,
+    commit: &str,
+) -> Result<String, String> {
+    let path = folder(github, repo);
+    if git.current(&path).as_deref() == Some(commit) {
+        return Ok(format!(
+            "{repo}@{reference}  up to date ({})",
+            short(commit)
+        ));
+    }
+    refuse_old_clone(github, repo)?;
+    git.checkout(&path, repo, commit)?;
+    Ok(format!(
+        "{repo}@{reference}  now {}  {}",
+        short(commit),
+        human(size(&path))
+    ))
+}
+
 /// `agent knowledge update owner/repo | --all`: each repository to the commit its ref names
-/// now. Tags and commits stay where they are; branches move. One failure doesn't stop the rest.
+/// now, several at once. Branches move; tags and commits stay where they are, but a tag with a
+/// newer release of the same form is offered, one question per repository. One failure doesn't
+/// stop the rest.
 pub fn update(paths: &Paths, only: Option<&str>) -> Result<(), String> {
     let list = ::knowledge::load(&paths.knowledge_list)?;
     let repos: Vec<(&String, &String)> = match only {
@@ -220,26 +286,74 @@ pub fn update(paths: &Paths, only: Option<&str>) -> Result<(), String> {
     let git = Git::github(list.fetch);
     let github = github(paths);
     let _lock = lock(paths)?;
+    // Each repository waits on GitHub: several at once, printed as they finish.
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Checked>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL.min(repos.len()) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((repo, reference)) = repos.get(index) else {
+                        break;
+                    };
+                    let result = look_up(&git, repo, reference).and_then(|(commit, newer)| {
+                        println!("{}", bring(&git, &github, repo, reference, &commit)?);
+                        Ok(newer)
+                    });
+                    if let Err(e) = &result {
+                        eprintln!("agent-run: {e}");
+                    }
+                    results.lock().unwrap().push((index, result));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(index, _)| *index);
     let mut failed = Vec::new();
-    for (repo, reference) in repos {
-        let path = folder(&github, repo);
-        let result = git.resolve(repo, reference).and_then(|commit| {
-            if git.current(&path).as_deref() == Some(commit.as_str()) {
-                println!("{repo}@{reference}  up to date ({})", short(&commit));
-                return Ok(());
+    for (index, result) in results {
+        let (repo, reference) = repos[index];
+        let newer = match result {
+            Ok(Some(newer)) => newer,
+            Ok(None) => continue,
+            Err(_) => {
+                failed.push(repo.as_str());
+                continue;
             }
-            refuse_old_clone(&github, repo)?;
-            git.checkout(&path, repo, &commit)?;
-            println!(
-                "{repo}@{reference}  now {}  {}",
-                short(&commit),
-                human(size(&path))
-            );
-            Ok(())
+        };
+        let releases = if newer.count == 1 {
+            "1 release".to_owned()
+        } else {
+            format!("{} releases", newer.count)
+        };
+        let question = format!(
+            "{repo}@{reference}: newer {} ({releases}); update?",
+            newer.tag
+        );
+        match ask(&question)? {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                println!(
+                    "{repo}@{reference}  newer: {} ({releases}); `agent knowledge add {repo}@{}` updates it",
+                    newer.tag, newer.tag
+                );
+                continue;
+            }
+        }
+        let moved = bring(&git, &github, repo, &newer.tag, &newer.commit).and_then(|line| {
+            ::knowledge::edit(&paths.knowledge_list, |list| {
+                ::knowledge::set(list, repo, &newer.tag)
+            })?;
+            Ok(line)
         });
-        if let Err(e) = result {
-            eprintln!("agent-run: {e}");
-            failed.push(repo.as_str());
+        match moved {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                eprintln!("agent-run: {e}");
+                failed.push(repo.as_str());
+            }
         }
     }
     write_index(paths, &git)?;

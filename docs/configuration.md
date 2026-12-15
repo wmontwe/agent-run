@@ -418,7 +418,10 @@ listing each repository with its ref and commit.
 `agent knowledge add owner/repo[]` checks the commit out and then writes the entry (the
 default branch without a ref), keeping the file's comments; `agent knowledge remove
 owner/repo` asks, then removes the folder and the entry; `agent knowledge update owner/repo`
-or `--all` moves branches to their latest commit, while tags and commits stay put. `agent
+or `--all` moves branches to their latest commit, while tags and commits stay put. For a release
+tag (`v1.5.0`, `rust-v0.169.0`) it offers the newest release of the same form, skipping
+pre-releases unless the pin is one: yes checks it out and changes the entry; without a terminal
+it only names it. Repositories are updated several at once. `agent
 knowledge` lists them with their commit and size, and names folders the file doesn't list.
 An entry written by hand is checked out by the next `agent knowledge update`.
 

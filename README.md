@@ -280,6 +280,17 @@ Resets the current project after its sessions ended: its build state, Gradle hom
 volumes and its state files. The next session builds them anew.
 
 ```sh
+agent moved /Users/me/Projects/old-name
+```
+
+After renaming or moving a checkout, run it in the checkout's new place. Agents file their
+sessions by the checkout's path, and the policy its project table, so `/resume` shows nothing
+there until they follow. It lists Pi's and Claude's session folders and the policy
+table filed under the old path and moves them after a yes. If an agent already has sessions
+under the new path, it asks again before overwriting them. Codex's and Gemini's sessions stay
+where they are (`codex resume --all` lists them). `agent cleanup` removes the old path's pod and volumes.
+
+```sh
 agent uninstall
 ```
 
@@ -404,7 +415,7 @@ GitHub repositories there, one version each, without history:
 
 ```sh
 agent knowledge add earendil-works/pi@v1.5.0   # a tag, branch or full commit
-agent knowledge update --all                    # branches to their latest commit
+agent knowledge update --all                    # branches to their latest commit; offers newer releases of tags
 agent knowledge                                 # what's there, with commits and sizes
 agent knowledge remove earendil-works/pi
 ```
@@ -465,6 +476,7 @@ agent is editing.
 | Problem | What to check |
 |---|---|
 | `agent` is not found | Check that the repository's absolute `bin` path is on `PATH` in this terminal. |
+| `/resume` shows no earlier sessions after renaming the checkout | Run `agent moved <old path>` in the renamed checkout. |
 | Cargo cannot build the launcher | Check `rustc --version` and `cargo --version`. Rust 1.89+ is required. |
 | Podman is unavailable or rootful | Check `podman machine list`, start your machine, and verify rootless mode as above. |
 | A request or login is denied | Run `agent denied` and `agent policy show` on the host in the project. Add only the destination you intend to permit. |

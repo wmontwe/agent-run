@@ -5,6 +5,7 @@ pub mod approve;
 pub mod cleanup;
 pub mod images;
 pub mod knowledge;
+pub mod moved;
 pub mod services;
 pub mod session;
 pub mod signals;

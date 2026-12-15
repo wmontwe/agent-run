@@ -50,6 +50,10 @@ fn checks_out_one_commit_and_swaps_versions() {
     let remote = Git::new(&format!("file://{}/", base.join("remote").display()));
     assert_eq!(remote.default_branch("owner/repo").unwrap(), "main");
     assert_eq!(remote.resolve("owner/repo", "v1").unwrap(), first);
+    assert_eq!(
+        remote.tags("owner/repo").unwrap(),
+        [("v1".to_owned(), first.clone())]
+    );
     assert_eq!(remote.resolve("owner/repo", "main").unwrap(), second);
     assert!(
         remote

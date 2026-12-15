@@ -77,6 +77,31 @@ impl Agent {
         }
     }
 
+    /// Where the CLI keeps the sessions of the project at `checkout`, relative to its home, as
+    /// its `/resume` finds them: Pi's `--<path, / as ->--`, Claude Code's path with every other
+    /// character than a letter or digit as `-`. `None` for Codex and Gemini, which find sessions
+    /// through records rather than a folder, and for a Claude Code path over 200 characters,
+    /// whose folder name ends in a hash of its own.
+    pub fn sessions(self, checkout: &Path) -> Option<String> {
+        let path = checkout.to_str()?;
+        match self {
+            Agent::Pi => Some(format!(
+                ".pi/agent/sessions/--{}--",
+                path.strip_prefix('/')
+                    .unwrap_or(path)
+                    .replace(['/', '\\', ':'], "-")
+            )),
+            Agent::Claude => {
+                let name: String = path
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                (name.len() <= 200).then(|| format!(".claude/projects/{name}"))
+            }
+            Agent::Codex | Agent::Gemini => None,
+        }
+    }
+
     /// Whether it reads one of engram's entry points by itself: Claude Code its
     /// `CLAUDE.local.md`, Codex and Pi its generated `AGENTS.override.md` (in place of the
     /// project's `AGENTS.md`, which the override contains). The others are told in their global
@@ -214,6 +239,24 @@ fn pi(own: &Path, servers: &[Server]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_each_clis_session_folder_for_a_checkout() {
+        let checkout = Path::new("/Users/me/Projects/MZLA/tfa-l10n.app");
+        assert_eq!(
+            Agent::Pi.sessions(checkout).unwrap(),
+            ".pi/agent/sessions/--Users-me-Projects-MZLA-tfa-l10n.app--"
+        );
+        assert_eq!(
+            Agent::Claude.sessions(checkout).unwrap(),
+            ".claude/projects/-Users-me-Projects-MZLA-tfa-l10n-app"
+        );
+        assert_eq!(Agent::Codex.sessions(checkout), None);
+        assert_eq!(Agent::Gemini.sessions(checkout), None);
+        let long = format!("/{}", "a".repeat(200));
+        assert_eq!(Agent::Claude.sessions(Path::new(&long)), None);
+        assert!(Agent::Pi.sessions(Path::new(&long)).is_some());
+    }
 
     fn servers() -> Vec<Server> {
         vec![

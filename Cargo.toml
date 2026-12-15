@@ -18,3 +18,5 @@ sha2 = "0.11"
 md-5 = "0.11"
 # Edits policy.toml for approvals, keeping the user's comments and layout.
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Orders a knowledge repository's release tags (`agent knowledge update`).
+semver = "1"

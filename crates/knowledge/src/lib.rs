@@ -91,6 +91,70 @@ pub fn parse_ls_remote(output: &str, reference: &str) -> Option<String> {
         .filter(|commit| is_commit(commit))
 }
 
+/// The tags `git ls-remote --tags` printed, each with its commit: an annotated tag's `^{}`
+/// line wins over the tag object's own.
+pub fn parse_tags(output: &str) -> Vec<(String, String)> {
+    let mut tags: Vec<(String, String)> = Vec::new();
+    for (commit, name) in output.lines().filter_map(|line| line.split_once('\t')) {
+        let Some(name) = name.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        if !is_commit(commit) {
+            continue;
+        }
+        let (name, peeled) = match name.strip_suffix("^{}") {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        match tags.iter_mut().find(|(n, _)| n == name) {
+            Some(entry) if peeled => entry.1 = commit.to_owned(),
+            Some(_) => {}
+            None => tags.push((name.to_owned(), commit.to_owned())),
+        }
+    }
+    tags
+}
+
+/// A release tag split into its prefix and version: `rust-v0.169.0` is `rust-v` and 0.169.0.
+/// Versions of one or two numbers count as `1.0.0` and `1.5.0`. `None` for other tags.
+fn release(tag: &str) -> Option<(&str, semver::Version)> {
+    let start = tag.find(|c: char| c.is_ascii_digit())?;
+    let (prefix, version) = tag.split_at(start);
+    let end = version.find(['-', '+']).unwrap_or(version.len());
+    let (core, rest) = version.split_at(end);
+    let numbers = core.split('.').count();
+    if numbers > 3
+        || core
+            .split('.')
+            .any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let padded = format!("{core}{}{rest}", ".0".repeat(3 - numbers));
+    Some((prefix, semver::Version::parse(&padded).ok()?))
+}
+
+/// The tags of the same form as `pinned` with a newer version, newest first. Pre-releases count
+/// only when `pinned` is one. Empty when `pinned` isn't a release tag.
+pub fn newer_tags<'a>(pinned: &str, tags: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let Some((prefix, current)) = release(pinned) else {
+        return Vec::new();
+    };
+    let mut newer: Vec<(semver::Version, &str)> = tags
+        .into_iter()
+        .filter_map(|tag| {
+            let (p, version) = release(tag)?;
+            (p == prefix
+                && version > current
+                && (version.pre.is_empty() || !current.pre.is_empty()))
+            .then_some((version, tag))
+        })
+        .collect();
+    newer.sort_by(|a, b| b.0.cmp(&a.0));
+    newer.dedup_by(|a, b| a.0 == b.0);
+    newer.into_iter().map(|(_, tag)| tag).collect()
+}
+
 /// What a failed fetch means and what to do, for the failures Git describes only by symptom.
 pub fn explain(repo: &str, error: &str) -> String {
     let hint = if error.contains("could not read Username")
@@ -194,6 +258,13 @@ impl Git {
                 "{repo}: no tag or branch \"{reference}\"; a commit must be given in full (40 characters)"
             )
         })
+    }
+
+    /// The repository's tags, each with its commit.
+    pub fn tags(&self, repo: &str) -> Result<Vec<(String, String)>, String> {
+        self.run(None, &["ls-remote", "--tags", &self.url(repo)])
+            .map(|output| parse_tags(&output))
+            .map_err(|e| explain(repo, &e))
     }
 
     /// The commit checked out in `folder`, if it holds one.
@@ -356,6 +427,51 @@ mod tests {
             Git::github(Fetch::Https).url("a/b"),
             "https://github.com/a/b.git"
         );
+    }
+
+    #[test]
+    fn lists_tags_with_their_commits() {
+        let (tag, commit, light) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+        let output = format!(
+            "{tag}\trefs/tags/v1\n{commit}\trefs/tags/v1^{{}}\n{light}\trefs/tags/v2\n{light}\trefs/heads/main\n"
+        );
+        assert_eq!(
+            parse_tags(&output),
+            [("v1".to_owned(), commit), ("v2".to_owned(), light)]
+        );
+    }
+
+    #[test]
+    fn offers_newer_releases_of_the_same_form() {
+        let tags = [
+            "rust-v0.169.0",
+            "rust-v0.170.0",
+            "rust-v0.172.0",
+            "rust-v0.171.0",
+            "rust-v0.173.0-alpha.1",
+            "v9.0.0",
+            "rust-v0.168.0",
+            "latest",
+        ];
+        assert_eq!(
+            newer_tags("rust-v0.169.0", tags),
+            ["rust-v0.172.0", "rust-v0.171.0", "rust-v0.170.0"]
+        );
+        assert_eq!(newer_tags("rust-v0.172.0", tags), Vec::<&str>::new());
+        // A pinned pre-release counts pre-releases too.
+        assert_eq!(
+            newer_tags("rust-v0.172.0-alpha.1", tags),
+            ["rust-v0.173.0-alpha.1", "rust-v0.172.0"]
+        );
+        // Short versions, and a tag that isn't a release.
+        assert_eq!(
+            newer_tags("v1.5", ["v1.5.1", "v1.6", "v2"]),
+            ["v2", "v1.6", "v1.5.1"]
+        );
+        assert!(newer_tags("latest", tags).is_empty());
+        assert!(newer_tags("v1.2.3.4", ["v1.2.3.5"]).is_empty());
+        // The same version under two spellings is offered once.
+        assert_eq!(newer_tags("v1.0.0", ["v1.1", "v1.1.0"]).len(), 1);
     }
 
     #[test]
