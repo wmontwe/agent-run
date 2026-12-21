@@ -2,6 +2,6 @@
   "name": "agent-run-browser",
   "private": true,
   "dependencies": {
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.87"
   }
 }
