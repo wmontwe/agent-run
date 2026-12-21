@@ -3,6 +3,6 @@
   "private": true,
   "dependencies": {
     "@anthropic-ai/claude-code": "2.1.337",
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.87"
   }
 }
