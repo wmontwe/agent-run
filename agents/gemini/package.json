@@ -3,6 +3,6 @@
   "private": true,
   "dependencies": {
     "@google/gemini-cli": "0.72.1",
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.87"
   }
 }
