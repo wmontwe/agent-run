@@ -3,7 +3,7 @@
   "private": true,
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
-    "@playwright/mcp": "0.0.86",
+    "@playwright/mcp": "0.0.87",
     "pi-loop-police": "1.14.1",
     "pi-subagents": "0.90.0"
   }
