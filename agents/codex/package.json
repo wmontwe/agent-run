@@ -3,6 +3,6 @@
   "private": true,
   "dependencies": {
     "@openai/codex": "0.174.0",
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.87"
   }
 }
