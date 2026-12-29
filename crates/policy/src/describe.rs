@@ -46,6 +46,7 @@ impl Policy {
                 "build-only",
                 list(self.build_allow.iter().map(Destination::short)),
             ),
+            ("mirror remotes", list(self.mirror_remotes.keys().cloned())),
             ("GitHub, read-only", list(self.github_repos.iter().cloned())),
             ("masked", list(self.workspace.mask.iter().cloned())),
             (
@@ -110,6 +111,6 @@ mod tests {
             text.contains("  also GitHub:       openclaw/gitcrawl\n"),
             "{text}"
         );
-        assert!(text.contains("  agent memory:      2048 MiB\n"), "{text}");
+        assert!(text.contains("  agent memory:      1024 MiB\n"), "{text}");
     }
 }

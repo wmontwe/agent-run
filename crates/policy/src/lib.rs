@@ -157,7 +157,38 @@ fn error(message: impl Into<String>) -> PolicyError {
     PolicyError(message.into())
 }
 
-const DEFAULT_AGENT_MEMORY: u64 = 2 << 30;
+/// The mirror remotes the supported build systems need, so Gradle and Android, Kotlin Toolchain
+/// and their JDKs build without configuration. The policy's `mirror.remotes` add to them; one
+/// of the same id or upstream replaces the default.
+pub const DEFAULT_REMOTES: &[(&str, &str)] = &[
+    // Gradle and Android.
+    ("central", "https://repo.maven.apache.org/maven2"),
+    ("google", "https://dl.google.com/dl/android/maven2"),
+    ("gradle-plugins", "https://plugins.gradle.org/m2"),
+    (
+        "gradle-distributions",
+        "https://services.gradle.org/distributions",
+    ),
+    ("android-sdk", "https://dl.google.com/android/repository"),
+    // Kotlin Toolchain: its repository (through JetBrains' caching proxy), the JDK list, the
+    // JDKs it provisions, Compose Hot Reload's runtime and its Android SDK downloads.
+    (
+        "kotlin-toolchain",
+        "https://artifacts-caching-proxy.aws.intellij.net/packages.jetbrains.team/maven/p/amper/amper",
+    ),
+    ("jetbrains-download", "https://download.jetbrains.com"),
+    ("adoptium", "https://github.com/adoptium"),
+    ("jbr", "https://cache-redirector.jetbrains.com/intellij-jbr"),
+    ("google-downloads", "https://dl.google.com"),
+];
+
+/// What builds reach through their proxy without configuration: crates.io for Cargo, which
+/// doesn't use the mirror. `builds.allow` adds to it.
+pub const DEFAULT_BUILD_ALLOW: &[&str] = &["index.crates.io", "static.crates.io"];
+
+/// Each agent session's memory: what the agent CLIs use with room to spare. Sessions report and
+/// record their peaks (`agent memory`), so the limit can follow what they need.
+const DEFAULT_AGENT_MEMORY: u64 = 1 << 30;
 const DEFAULT_BUILD_MEMORY: u64 = 16 << 30;
 const DEFAULT_AGENT_CPUS: f64 = 2.0;
 const DEFAULT_BUILD_CPUS: f64 = 8.0;
@@ -247,7 +278,10 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
     }
 
     Ok(Policy {
-        build_allow: destinations(&builds.allow, "builds.allow")?,
+        build_allow: with_defaults(
+            destinations(&builds.allow, "builds.allow")?,
+            DEFAULT_BUILD_ALLOW,
+        ),
         project_allow: destinations(
             &network.project.map(|p| p.allow).unwrap_or_default(),
             "network.project.allow",
@@ -256,7 +290,9 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
             &network.github.map(|g| g.repos).unwrap_or_default(),
             "network.github.repos",
         )?,
-        mirror_remotes: remotes(raw.mirror.map(|m| m.remotes).unwrap_or_default())?,
+        mirror_remotes: with_default_remotes(remotes(
+            raw.mirror.map(|m| m.remotes).unwrap_or_default(),
+        )?),
         workspace: WorkspaceRules {
             mask,
             committed_mask,
@@ -486,6 +522,30 @@ fn remotes(values: BTreeMap<String, String>) -> Result<BTreeMap<String, String>,
         }
     }
     Ok(values)
+}
+
+/// The configured remotes and every default whose id and upstream they don't name.
+fn with_default_remotes(configured: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut all = configured.clone();
+    for (id, url) in DEFAULT_REMOTES {
+        let named = configured.contains_key(*id)
+            || configured.values().any(|u| u.trim_end_matches('/') == *url);
+        if !named {
+            all.insert((*id).to_owned(), (*url).to_owned());
+        }
+    }
+    all
+}
+
+/// The configured destinations, then the defaults they don't list.
+fn with_defaults(mut configured: Vec<Destination>, defaults: &[&str]) -> Vec<Destination> {
+    for host in defaults {
+        let default = destination(host).expect("a valid default");
+        if !configured.contains(&default) {
+            configured.push(default);
+        }
+    }
+    configured
 }
 
 /// Sizes such as `512m`, `2g` or `16g`, in bytes.

@@ -10,3 +10,4 @@ description = "An agent session's container: its mounts from the host, environme
 builds = { path = "../builds" }
 mountplan = { path = "../mountplan" }
 pod = { path = "../pod" }
+podman = { path = "../podman" }

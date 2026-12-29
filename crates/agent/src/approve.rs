@@ -201,6 +201,8 @@ pub fn denied(folder: &Path, paths: &Paths) -> Result<(), String> {
 pub fn show(folder: &Path, paths: &Paths) -> Result<(), String> {
     let project = project(&Podman::default(), paths, folder)?;
     let policy = paths.load_policy()?;
+    // Which file grants this: XDG folders, or `$AGENT_RUN_HOME`.
+    println!("Policy: {}", paths.policy.display());
     print!("{}", policy.describe(&project.checkout, &[]));
     let repos = approvals::SessionRepos::new(&paths.state, &project.id)
         .list()

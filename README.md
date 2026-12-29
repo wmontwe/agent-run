@@ -1,9 +1,8 @@
 # agent-run
 
-Run Pi with a local AI model on your Mac, while its tools run in rootless Podman
-containers. Connect to Ollama, LM Studio, or another compatible local server.
-Cloud providers, Claude Code, Codex, and Gemini CLI are also supported through the
-[configuration guide](docs/configuration.md).
+Run Claude Code, Codex, Gemini CLI or Pi on your Mac, while their tools run in rootless
+Podman containers. Pi can also use a local model through Ollama, LM Studio, or another
+compatible local server.
 Agents edit your live checkout, while container mounts and network policy restrict their
 access. Gradle and Rust builds run separately from your host's build state.
 
@@ -72,31 +71,53 @@ export PATH="$PWD/bin:$PATH"
 To keep it across terminals, add an equivalent line with the repository's **absolute
 path** to your shell startup file, such as `~/.zshrc`.
 
-### 3. Create your policy
+### 3. Start a session
+
+Change to the root of the project you want the agent to edit, then run the agent of your
+choice: `claude`, `codex`, `gemini` or `pi`.
 
 ```sh
-mkdir -p ~/.config/agent-run
+agent claude
 ```
 
-Save this as `~/.config/agent-run/policy.toml` for Pi with a local server on port 11434:
+On the first start there's no policy yet. agent-run shows the one it would create and asks
+before writing it to `~/.config/agent-run/policy.toml`:
 
-```toml
-version = 1
+- the agent's login and API hosts, in its own `[agents.claude]` table, for every project
+- the workspace rules: `.signing`, `.idea`, `.venv` and `target` masked, `.git` and
+  `gradle/wrapper` read-only
 
-[agents]
-memory = "2g"
-cpus = 2
+It also shows what's built in and needs no configuration: where builds get their
+dependencies (Maven Central, Google's Maven repository and Android SDK, the Gradle plugin
+portal and distributions, Kotlin Toolchain and its JDKs, crates.io), and 1 GB of memory and
+2 CPUs for each agent session.
 
-[agents.pi]
-local = ["host.containers.internal:11434"]
+Answer yes and the session starts. The file is commented: remove what your projects don't
+use, and see the [configuration guide](docs/configuration.md) for everything else. Which of
+an agent's hosts it needs depends on how it logs in: `claude.ai`, for example, is only for
+logins with a claude.ai account.
 
-[workspace]
-mask = [".signing", ".idea", ".venv", "target"]
-read-only = [".git", "gradle/wrapper"]
-```
+Without a terminal to answer (scripts), create the policy first with `agent init claude`,
+which writes the same. Name several agents at once (`agent init claude codex`). Later, the
+first start of another agent offers its hosts too. `agent init codex` adds them as well,
+keeping your comments.
 
-For other Pi providers or agents, see the [configuration guide](docs/configuration.md).
-It also covers Gradle dependencies, resources, local services, and engram.
+Pi's hosts depend on its provider, so the policy grants it none. Set it up with a
+[local model](#pi-with-a-local-model) or a
+[cloud provider](docs/configuration.md#cloud-providers).
+
+The first launch compiles the launcher and builds container images. Downloads and image
+builds can take several minutes. Later launches reuse images unless their inputs change.
+
+Log in with the agent's own flow inside the session: `/login` in Claude Code, and the
+supported login or credential settings for Codex and Gemini CLI (see
+[Other agents](docs/configuration.md#other-agents)).
+
+Browser callbacks to the container are not supported. Login and settings persist under
+`~/.local/share/agent-run/<agent>/home`. Your normal host-agent home is not automatically imported.
+Provider API keys exported in your Mac's shell are **not forwarded** into sessions.
+
+### 4. Optional settings
 
 If `.idea` contains committed settings, add `committed-mask = [".idea"]` under
 `[workspace]` to expose only their `HEAD` versions, read-only, while hiding local IDE
@@ -108,7 +129,16 @@ Optional global instructions go in `~/.config/agent-run/instructions.md`. Agents
 read-only, followed by what agent-run tells every session itself: how to build, the network and
 GitHub access, and the knowledge folder. Use it only for your own additions.
 
-### 4. Connect your local model
+## Pi with a local model
+
+Pi can use a model server on your Mac, such as Ollama or LM Studio, with no cloud login.
+Without a policy yet, create it with `agent init pi` (or answer yes on the first `agent pi`),
+then add the server's port to Pi's table in `~/.config/agent-run/policy.toml`:
+
+```toml
+[agents.pi]
+local = ["host.containers.internal:11434"]
+```
 
 Start your model server on the Mac and make sure it has a model ready to use. This example
 uses Ollama's compatible API on port 11434 with Qwen 3.8. Use the exact model ID and port
@@ -143,44 +173,26 @@ Use `host.containers.internal` to reach your Mac from the container. The server 
 on an address reachable from Podman. Match any changed port in both policy and `baseUrl`.
 Expose only the service you intend the agent to use.
 
-### 5. Start a session
-
-Change to the root of the project you want the agent to edit, then run:
-
-```sh
-agent pi
-```
-
-The first launch compiles the launcher and builds container images. Downloads and image
-builds can take several minutes. Later launches reuse images unless their inputs change.
-
-In Pi, enter `/model` and select your local model. This local setup needs no cloud login.
-For cloud-provider login and host allowlists, see the [configuration guide](docs/configuration.md#cloud-providers).
+Start `agent pi` in your project, enter `/model` and select your local model. For
+cloud-provider login and host allowlists, see the
+[configuration guide](docs/configuration.md#cloud-providers).
 
 Pi's fullscreen mode can't copy to your Mac's clipboard from the container. To copy and
 paste with your terminal, set the TUI mode to `regular` in Pi's `/settings`.
 
-Browser callbacks to the container are not supported. Login and settings persist under
-`~/.local/share/agent-run/<agent>/home`. Your normal host-agent home is not automatically imported.
-Provider API keys exported in your Mac's shell are **not forwarded** into sessions.
-
 ## Daily use
 
-Run Pi from your project's root:
-
-```sh
-agent pi
-```
-
-With their hosts configured, you can also run:
+Run an agent from your project's root:
 
 ```sh
 agent claude
 agent codex
 agent gemini
+agent pi
 ```
 
-See [Other agents](docs/configuration.md#other-agents) for setup and login instructions.
+Each needs its hosts in the policy: `agent init <agent>` adds them. See
+[Other agents](docs/configuration.md#other-agents) for setup and login instructions.
 To keep using Pi with Codex models, see [Pi with Codex](docs/configuration.md#pi-with-codex).
 
 Use a shell or another command instead of the agent CLI:
@@ -410,7 +422,7 @@ Sessions in the same project share a pod network and can access each other's dis
 
 ## Knowledge
 
-Sessions see `~/.local/share/agent-run/knowledge` read-only at `/knowledge`. agent-run keeps
+Sessions see `~/.cache/agent-run/knowledge` read-only at `/knowledge`. agent-run keeps
 GitHub repositories there, one version each, without history:
 
 ```sh
@@ -479,12 +491,14 @@ agent is editing.
 | `/resume` shows no earlier sessions after renaming the checkout | Run `agent moved <old path>` in the renamed checkout. |
 | Cargo cannot build the launcher | Check `rustc --version` and `cargo --version`. Rust 1.89+ is required. |
 | Podman is unavailable or rootful | Check `podman machine list`, start your machine, and verify rootless mode as above. |
+| The agent has no internet or can't log in | Run `agent policy show` on the host in the project. If the agent has no hosts, run `agent init <agent>`, or answer yes when the start offers them. Pi's hosts are its provider's: add them to `[agents.pi]`. `agent denied` lists what was refused, but only while a session of the project runs: its pod goes with the last session. |
 | A request or login is denied | Run `agent denied` and `agent policy show` on the host in the project. Add only the destination you intend to permit. |
 | IntelliJ reload check fails | Answer yes when agent-run offers to turn it off, or turn off Settings > Build Tools > "Reload project after changes in the build scripts". For new projects too: File > New Projects Setup > Settings for New Projects. If IntelliJ has the project open, turn it off there as well, or it may switch it back. Masking `.idea` does not disable host reloads. |
 | Gradle dependencies are unavailable | Add the project's repositories to `mirror.remotes`, then run `agent restart` before relaunching. This ends its active sessions. Arbitrary repository URLs are not automatically allowed. |
 | A required JDK/tool is unavailable | Check the image's tools, or declare the tool with mise (locked for linux-arm64, with a mirror remote for its download host) and use `mise-run`. |
 | Android SDK packages cannot install | Check the host SDK path and accepted licenses, then start another session to refresh copied licenses. |
 | engram fails to start/save | Check host installation, package path, that `engram sync` ran and locked the root entries, and host signing setup. After an engram update, the jars are outdated ("older than … src"): run any command through the context repository's launcher on the Mac, such as `./engram doctor` in `engram-work`, which rebuilds them. |
+| The agent was stopped for running out of memory | The launcher says so when the session ends. Run `agent memory` to see what sessions used, then raise `memory` in the policy's `[agents]` table (see [Resources](docs/configuration.md#resources)). |
 | Workspace rules changed or an image is stale | Finish work, then run `agent restart`. This ends the project's sessions. |
 
 The launcher prints startup steps and errors to the terminal. Engram save summaries appear
@@ -498,13 +512,13 @@ Do not share credentials or entire agent homes.
 | `~/.config/agent-run/policy.toml` | Access rules and resource limits |
 | `~/.config/agent-run/instructions.md` | Optional global agent instructions |
 | `~/.config/agent-run/knowledge.toml` | GitHub repositories kept in the knowledge folder (`agent knowledge`) |
-| `~/.local/share/agent-run/knowledge` | Shared reference material, read-only at `/knowledge` |
+| `~/.cache/agent-run/knowledge` | The knowledge folder's checkouts, read-only at `/knowledge`. Downloaded again with `agent knowledge update --all` |
 | `~/.local/share/agent-run/<agent>/home` | Persistent login and settings. Treat as sensitive |
-| `~/.local/state/agent-run` | Internal plans, approvals, and service/session configuration |
+| `~/.local/state/agent-run` | Internal plans, approvals, service/session configuration, and sessions' memory peaks (`agent memory`) |
 
-These follow the XDG Base Directory specification: `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME` and
-`$XDG_STATE_HOME` replace `~/.config`, `~/.local/share` and `~/.local/state` when set to absolute
-paths. Build caches are not files on your Mac: they live in Podman volumes.
+These follow the XDG Base Directory specification: `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`,
+`$XDG_STATE_HOME` and `$XDG_CACHE_HOME` replace `~/.config`, `~/.local/share`, `~/.local/state` and
+`~/.cache` when set to absolute paths. Build caches are not files on your Mac: they live in Podman volumes.
 
 For Pi, edit user MCP servers on the host in
 `~/.local/share/agent-run/pi/home/.pi/agent/mcp.json`. The host file stays unchanged. Other user MCP

@@ -22,11 +22,11 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/podman` | Podman process execution, shared-service lifecycle and object names |
 | `crates/pod` | A project pod's lifecycle, its names, the plan it started with and the record of its checkout |
 | `crates/egress` | The egress proxy's configuration, and the denials in its log |
-| `crates/approvals` | Approved destinations and GitHub repositories: what `allow` and `revoke` change, session approvals, policy edits; the engram declaration `agent engram` writes |
+| `crates/approvals` | Approved destinations and GitHub repositories: what `allow` and `revoke` change, session approvals, policy edits; whether an agent reaches its known hosts and the policy `agent init` writes; the engram declaration `agent engram` writes |
 | `crates/relay` | The GitHub relay's repository map |
 | `crates/mirror` | The dependency mirror's configuration and allowlist |
-| `crates/agents` | Each agent CLI's conventions: its command line with the session's MCP servers, its global instructions, its files |
-| `crates/sessions` | An agent session's container: host mounts, environment and Podman arguments |
+| `crates/agents` | Each agent CLI's conventions: its command line with the session's MCP servers, its global instructions, its files, its known login and API hosts |
+| `crates/sessions` | An agent session's container: host mounts, environment and Podman arguments; its memory peaks (`agent memory`) |
 | `crates/builds` | The build container: volumes, settings, Podman arguments |
 | `crates/vision` | A session's display and browser in the build container, and its MCP entry |
 | `crates/engram` | A project's engram service: its container, socket, the agent's read-only mounts, the save on the host |
@@ -83,7 +83,7 @@ offline Rust compile/test/fmt/Clippy, Playwright/Chromium rendering and infrastr
 Before accepting a release or dependency update, run the ignored Podman suites above on
 macOS Apple Silicon with rootless krunkit/libkrun. Use disposable checkouts, scratch state
 and isolated namespaces, never personal credentials or the real agent-run folders
-(`~/.config`, `~/.local/share`, `~/.local/state`). Explicitly
+(`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`). Explicitly
 set `AGENT_RUN_TEST_ENGRAM_CORE` to a disposable engram-core with its CLI and MCP jars built and
 an executable `bin/engram`, and
 `AGENT_RUN_TEST_WRAPPER_FROM` to a disposable checkout containing a Gradle wrapper, and

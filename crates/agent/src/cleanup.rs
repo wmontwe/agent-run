@@ -305,7 +305,8 @@ pub fn uninstall(paths: &Paths, all: bool) -> Result<(), String> {
         .iter()
         .filter_map(|id| image_size(&image_sizes, id))
         .sum();
-    let mut folders: Vec<&PathBuf> = vec![&paths.state];
+    // The cache is downloaded again when needed (`agent knowledge update --all`).
+    let mut folders: Vec<&PathBuf> = vec![&paths.state, &paths.cache];
     if all {
         folders.extend([&paths.config, &paths.data]);
     }
@@ -326,7 +327,7 @@ pub fn uninstall(paths: &Paths, all: bool) -> Result<(), String> {
         eprintln!("  {}", folder.display());
     }
     if all {
-        eprintln!("  (the policy, your instructions and knowledge, and the agents' logins)");
+        eprintln!("  (the policy, your instructions and knowledge list, and the agents' logins)");
     }
     if !confirm("Uninstall?")? {
         eprintln!("agent-run: nothing removed");
@@ -349,7 +350,7 @@ pub fn uninstall(paths: &Paths, all: bool) -> Result<(), String> {
     eprintln!("agent-run: uninstalled");
     if !all {
         eprintln!(
-            "agent-run: kept your configuration in {} and the agents' homes and knowledge in {}; `agent uninstall --all` removes them",
+            "agent-run: kept your configuration in {} and the agents' homes in {}; `agent uninstall --all` removes them. `agent knowledge update --all` downloads the knowledge folder again",
             paths.config.display(),
             paths.data.display()
         );

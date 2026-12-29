@@ -4,6 +4,7 @@
 pub mod approve;
 pub mod cleanup;
 pub mod images;
+pub mod init;
 pub mod knowledge;
 pub mod moved;
 pub mod services;
@@ -19,10 +20,12 @@ use std::time::Instant;
 pub struct Paths {
     /// The user's configuration: the policy, the global instructions.
     pub config: PathBuf,
-    /// What agent-run keeps: the agents' homes (logins), the knowledge folder.
+    /// What agent-run keeps: the agents' homes (logins).
     pub data: PathBuf,
     pub policy: PathBuf,
     pub state: PathBuf,
+    /// What it downloads again when lost: the knowledge folder's checkouts.
+    pub cache: PathBuf,
     pub agent_home: PathBuf,
     pub instructions: PathBuf,
     pub knowledge: PathBuf,
@@ -34,21 +37,22 @@ pub struct Paths {
 impl Paths {
     /// Everything in one folder: `$AGENT_RUN_HOME` (tests, scratch setups).
     pub fn new(base: &Path, agent: &str) -> Paths {
-        Paths::split(base, base, &base.join("state"), agent)
+        Paths::split(base, base, &base.join("state"), &base.join("cache"), agent)
     }
 
-    /// The XDG layout: what the user writes in `config`, what agent-run keeps (agent homes,
-    /// knowledge) in `data`, what it can recreate in `state`.
-    fn split(config: &Path, data: &Path, state: &Path, agent: &str) -> Paths {
+    /// The XDG layout: what the user writes in `config`, what agent-run keeps (agent homes) in
+    /// `data`, what it can recreate in `state`, what it downloads again (knowledge) in `cache`.
+    fn split(config: &Path, data: &Path, state: &Path, cache: &Path, agent: &str) -> Paths {
         Paths {
             config: config.to_path_buf(),
             data: data.to_path_buf(),
             policy: config.join("policy.toml"),
             instructions: config.join("instructions.md"),
             agent_home: data.join(agent).join("home"),
-            knowledge: data.join("knowledge"),
+            knowledge: cache.join("knowledge"),
             knowledge_list: config.join("knowledge.toml"),
             state: state.to_path_buf(),
+            cache: cache.to_path_buf(),
             namespace: Namespace::default(),
         }
     }
@@ -63,12 +67,13 @@ impl Paths {
                 let dir = |variable: &str, default: &str| {
                     xdg_dir(std::env::var_os(variable), &home, default).join("agent-run")
                 };
-                let (config, data, state) = (
+                let (config, data, state, cache) = (
                     dir("XDG_CONFIG_HOME", ".config"),
                     dir("XDG_DATA_HOME", ".local/share"),
                     dir("XDG_STATE_HOME", ".local/state"),
+                    dir("XDG_CACHE_HOME", ".cache"),
                 );
-                Paths::split(&config, &data, &state, agent)
+                Paths::split(&config, &data, &state, &cache, agent)
             }
         };
         if let Ok(namespace) = std::env::var("AGENT_RUN_NAMESPACE") {
@@ -80,7 +85,7 @@ impl Paths {
     pub fn load_policy(&self) -> Result<Policy, String> {
         if !self.policy.exists() {
             return Err(format!(
-                "no policy at {}; create it using the README quick start or docs/configuration.md",
+                "no policy at {}; create it with `agent init AGENT`, such as `agent init claude`, or using docs/configuration.md",
                 self.policy.display()
             ));
         }
@@ -95,6 +100,11 @@ impl Paths {
     /// The command agents find at engram's path in a project's containers.
     pub fn engram_command(&self, id: &str) -> PathBuf {
         self.state.join("engram-command").join(id)
+    }
+
+    /// Each ended session's peak memory use, one line each (`agent memory`).
+    pub fn memory_log(&self) -> PathBuf {
+        self.state.join("memory.tsv")
     }
 
     /// Which of the host's Android SDK licenses a project's SDK volume has.
@@ -186,6 +196,13 @@ pub fn ask(question: &str) -> Result<Option<bool>, String> {
     Ok(Some(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")))
 }
 
+/// `agent memory`: the recorded sessions' peak memory use against the policy's limit.
+pub fn memory(paths: &Paths) -> Result<(), String> {
+    let limit = paths.load_policy()?.agent_memory;
+    print!("{}", sessions::memory::summary(&paths.memory_log(), limit)?);
+    Ok(())
+}
+
 pub fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -217,21 +234,30 @@ mod paths_tests {
 
     #[test]
     fn layouts_put_config_data_and_state_apart() {
-        let paths = Paths::split(Path::new("/c"), Path::new("/d"), Path::new("/s"), "pi");
+        let paths = Paths::split(
+            Path::new("/c"),
+            Path::new("/d"),
+            Path::new("/s"),
+            Path::new("/k"),
+            "pi",
+        );
         assert_eq!(paths.policy, PathBuf::from("/c/policy.toml"));
         assert_eq!(paths.instructions, PathBuf::from("/c/instructions.md"));
         assert_eq!(paths.agent_home, PathBuf::from("/d/pi/home"));
-        assert_eq!(paths.knowledge, PathBuf::from("/d/knowledge"));
+        // Downloaded again when lost: the cache, not the data agent-run keeps.
+        assert_eq!(paths.knowledge, PathBuf::from("/k/knowledge"));
         assert_eq!(paths.knowledge_list, PathBuf::from("/c/knowledge.toml"));
         assert_eq!(paths.state, PathBuf::from("/s"));
+        assert_eq!(paths.cache, PathBuf::from("/k"));
         // One folder, as before: tests and scratch setups.
         let one = Paths::new(Path::new("/b"), "pi");
         assert_eq!(
-            (one.policy, one.agent_home, one.state),
+            (one.policy, one.agent_home, one.state, one.knowledge),
             (
                 "/b/policy.toml".into(),
                 "/b/pi/home".into(),
-                "/b/state".into()
+                "/b/state".into(),
+                "/b/cache/knowledge".into()
             )
         );
     }

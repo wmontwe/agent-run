@@ -21,6 +21,9 @@ pub struct Session {
     pub name: String,
     /// The project's engram setup, if the policy links it, and the thread committing its saves.
     engram: Option<(engram::Engram, Saver)>,
+    /// The agent it runs, and the thread sampling its memory use while it runs.
+    agent: String,
+    meter: Option<Meter>,
     /// Its display (and browser) in the build container.
     pub display: u32,
     pub project: Project,
@@ -86,9 +89,25 @@ pub fn prepare(
     let cli = agents::Agent::parse(agent).ok_or_else(|| format!("unknown agent {agent}"))?;
     let mut progress = Progress::start();
     let podman = Podman::default();
+    // A fresh setup: the defaults, shown, and written after a yes.
+    if !paths.policy.exists() {
+        crate::init::offer(&paths, cli, crate::ask)?;
+    }
     let mut policy = progress.step("policy", || paths.load_policy())?;
     let project = Project::new(&paths.namespace, checkout);
     let home = home_dir()?;
+    // Before anything is built: a session that reaches nothing can't even log in.
+    if check_network(
+        cli,
+        &project,
+        &paths,
+        &policy,
+        &home,
+        command.is_none(),
+        crate::ask,
+    )? {
+        policy = paths.load_policy()?;
+    }
     if policy.for_project(checkout).engram.is_none()
         && let Some(package) = crate::approve::linked_package(checkout)
         && offer_engram(&podman, &project, &package, &paths)?
@@ -309,6 +328,8 @@ pub fn prepare(
     });
     let session = Session {
         name: slot.name.clone(),
+        agent: agent.to_owned(),
+        meter: None,
         display: slot.display,
         slot,
         engram,
@@ -337,7 +358,8 @@ impl Session {
     /// gate's announcement arrives through the attachment (then nothing the command prints is
     /// missed), waits for it and ends the session. Returns the command's exit status (`podman
     /// attach` doesn't). No detach keys: Claude uses Ctrl-P.
-    pub fn run(self) -> Result<i32, String> {
+    pub fn run(mut self) -> Result<i32, String> {
+        self.meter = Some(Meter::start(self.podman.clone(), self.name.clone()));
         let status = self.attached();
         self.end();
         status
@@ -411,11 +433,33 @@ impl Session {
         result
     }
 
+    /// The session's peak memory use, against its limit: reported, and recorded for
+    /// `agent memory`. An out-of-memory stop reached the limit, whatever was last sampled.
+    fn report_memory(&self, peak: u64) {
+        let out_of_memory = sessions::memory::out_of_memory(&self.podman, &self.name);
+        let limit = self.policy.agent_memory;
+        let record = sessions::memory::Record {
+            agent: self.agent.clone(),
+            project: self.project.id.clone(),
+            peak: if out_of_memory { peak.max(limit) } else { peak },
+            limit,
+            out_of_memory,
+        };
+        eprintln!("agent-run: {}", sessions::memory::report(&record));
+        if let Err(e) = sessions::memory::record(&self.paths.memory_log(), &record) {
+            eprintln!("agent-run: warning: {e}");
+        }
+    }
+
     /// Stops the container; with the project's last session, its pod goes too. Failures only
     /// warn: the session is over.
-    pub fn end(self) {
+    pub fn end(mut self) {
+        let peak = self.meter.take().and_then(Meter::stop);
         // Stopped, not removed: the container reserves the slot until it's released.
         let _ = self.podman.run(&["stop", "--time", "5", &self.name]);
+        if let Some(peak) = peak {
+            self.report_memory(peak);
+        }
         // What the session saved: the last requests, then what the saver did meanwhile. Not
         // under the start lock: a save can wait for a passphrase, and starts mustn't.
         if let Some((engram, saver)) = self.engram {
@@ -501,6 +545,42 @@ fn forward(mut from: impl Read, ready: mpsc::Sender<()>, released: &AtomicBool) 
     }
 }
 
+/// Samples a session's peak memory use every few seconds while it runs: the container's own
+/// count is gone once it stops. It prints nothing; the peak is reported when the session ends.
+struct Meter {
+    stop: Arc<AtomicBool>,
+    thread: thread::JoinHandle<Option<u64>>,
+}
+
+impl Meter {
+    fn start(podman: Podman, container: String) -> Meter {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = thread::spawn(move || {
+            let mut peak = None;
+            while !flag.load(Ordering::SeqCst) {
+                if let Some(sample) = sessions::memory::sample(&podman, &container) {
+                    peak = peak.max(Some(sample));
+                }
+                for _ in 0..50 {
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            peak
+        });
+        Meter { stop, thread }
+    }
+
+    /// The highest sample; `None` if none could be read.
+    fn stop(self) -> Option<u64> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.join().unwrap_or_default()
+    }
+}
+
 /// Commits a session's engram saves within seconds, on the host, signed by the user, while the
 /// agent runs. It prints nothing: the agent's interface is on the terminal. What it did is
 /// reported when the session ends; a failed save stays recorded and is retried.
@@ -571,6 +651,75 @@ fn offer_engram(
     }
     crate::approve::declare_engram(podman, project, package, paths)?;
     Ok(true)
+}
+
+/// What the agent reaches, against its known hosts. Reaching nothing at all, its CLI couldn't
+/// log in or reach its API, so the user decides at the terminal, seeing the hosts, whether they
+/// go into the policy for every project; no starts it without network access. Without a terminal,
+/// or for Pi (whose hosts are its provider's), the start is refused with the TOML to add. With
+/// a command instead of the CLI (`agent claude bash`), or with only some known hosts missing
+/// (which it needs depends on its login), it only warns. Returns whether the policy changed.
+fn check_network(
+    cli: agents::Agent,
+    project: &Project,
+    paths: &Paths,
+    policy: &Policy,
+    home: &Path,
+    own_cli: bool,
+    ask: impl FnOnce(&str) -> Result<Option<bool>, String>,
+) -> Result<bool, String> {
+    let (agent, known) = (cli.name(), cli.hosts());
+    let session = approvals::Session::new(&paths.state, &project.id, agent);
+    let coverage = approvals::coverage(policy, &project.checkout, agent, &session, known)
+        .map_err(|e| e.to_string())?;
+    let file = paths.policy.display();
+    let table = approvals::agent_table(agent, known);
+    let missing = match coverage {
+        approvals::Coverage::Reaches => return Ok(false),
+        approvals::Coverage::Missing(missing) => {
+            let hosts: Vec<String> = missing.iter().map(approvals::written).collect();
+            eprintln!(
+                "agent-run: note: the policy doesn't grant {agent} {}; whether it needs them depends on its login. `agent init {agent}` adds them, `agent denied` shows what it was refused",
+                hosts.join(", ")
+            );
+            return Ok(false);
+        }
+        approvals::Coverage::Nothing => {
+            format!("the policy grants {agent} no hosts here, so every request it makes is refused")
+        }
+    };
+    if !own_cli {
+        eprintln!("agent-run: note: {missing}");
+        return Ok(false);
+    }
+    if known.is_empty() {
+        return Err(format!(
+            "{missing}. Its hosts depend on its provider: add them to {file}, for example\n\n{table}\nSee docs/configuration.md#cloud-providers"
+        ));
+    }
+    let question = format!(
+        "agent-run: {missing}. Add its login and API hosts to [agents.{agent}] in {file}, for every project?\n  {}\n",
+        known.join("\n  ")
+    );
+    match ask(&question)? {
+        None => Err(format!(
+            "{missing}. Run `agent init {agent}` to add its login and API hosts, or add to {file}:\n\n{table}"
+        )),
+        Some(false) => {
+            eprintln!(
+                "agent-run: starting {agent} without network access; to add its hosts later: agent init {agent}"
+            );
+            Ok(false)
+        }
+        Some(true) => {
+            let added = crate::init::add_hosts(paths, home, cli)?;
+            eprintln!(
+                "agent-run: added to [agents.{agent}] in {file}: {}",
+                added.join(", ")
+            );
+            Ok(true)
+        }
+    }
 }
 
 /// IntelliJ's automatic Gradle reload, on for the checkout: the user decides at the terminal
@@ -688,4 +837,127 @@ pub fn restart(checkout: &Path) -> Result<(), String> {
         checkout.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    /// The README's policy: Pi with a local model only.
+    const PI_ONLY: &str = "version = 1\n\n# Pi and its model.\n[agents.pi]\nlocal = [\"host.containers.internal:11434\"]   # Ollama\n";
+
+    struct Scratch {
+        base: PathBuf,
+        paths: Paths,
+        project: Project,
+    }
+
+    impl Scratch {
+        fn new(test: &str, policy: &str) -> Scratch {
+            let base =
+                std::env::temp_dir().join(format!("agent-network-{test}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            fs::create_dir_all(&base).unwrap();
+            let paths = Paths::new(&base, "claude");
+            fs::write(&paths.policy, policy).unwrap();
+            let project = Project::new(&paths.namespace, &base.join("app"));
+            Scratch {
+                base,
+                paths,
+                project,
+            }
+        }
+
+        fn check(
+            &self,
+            agent: &str,
+            own_cli: bool,
+            answer: Option<bool>,
+        ) -> (Result<bool, String>, Option<String>) {
+            let policy =
+                policy::parse(&fs::read_to_string(&self.paths.policy).unwrap(), &self.base)
+                    .unwrap();
+            let mut asked = None;
+            let result = check_network(
+                agents::Agent::parse(agent).unwrap(),
+                &self.project,
+                &self.paths,
+                &policy,
+                &self.base,
+                own_cli,
+                |question| {
+                    asked = Some(question.to_owned());
+                    Ok(answer)
+                },
+            );
+            (result, asked)
+        }
+
+        fn policy(&self) -> String {
+            fs::read_to_string(&self.paths.policy).unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn without_a_terminal_an_agent_without_hosts_is_refused_with_the_toml() {
+        let scratch = Scratch::new("no-terminal", PI_ONLY);
+        let (result, asked) = scratch.check("claude", true, None);
+        let message = result.unwrap_err();
+        assert!(asked.is_some_and(|q| q.contains("api.anthropic.com")));
+        assert!(message.contains("agent init claude"), "{message}");
+        assert!(
+            message.contains("[agents.claude]\nallow = [\"api.anthropic.com\""),
+            "{message}"
+        );
+        assert_eq!(scratch.policy(), PI_ONLY, "nothing granted without a yes");
+    }
+
+    #[test]
+    fn yes_adds_the_known_hosts_keeping_comments() {
+        let scratch = Scratch::new("yes", PI_ONLY);
+        assert_eq!(scratch.check("claude", true, Some(true)).0, Ok(true));
+        let text = scratch.policy();
+        assert!(text.starts_with(PI_ONLY), "{text}");
+        let policy = policy::parse(&text, &scratch.base).unwrap();
+        assert_eq!(
+            policy.agents["claude"].allow.len(),
+            agents::Agent::Claude.hosts().len()
+        );
+        // Granted now: no question again.
+        let (result, asked) = scratch.check("claude", true, Some(true));
+        assert_eq!((result, asked), (Ok(false), None));
+    }
+
+    #[test]
+    fn no_starts_without_network_access() {
+        let scratch = Scratch::new("no", PI_ONLY);
+        assert_eq!(scratch.check("codex", true, Some(false)).0, Ok(false));
+        assert_eq!(scratch.policy(), PI_ONLY);
+    }
+
+    #[test]
+    fn pi_without_hosts_is_refused_and_pi_with_a_local_model_starts() {
+        let scratch = Scratch::new("pi", "version = 1\n");
+        let (result, asked) = scratch.check("pi", true, Some(true));
+        assert!(asked.is_none(), "nothing to offer");
+        assert!(result.unwrap_err().contains("local = ["));
+        let scratch = Scratch::new("pi-local", PI_ONLY);
+        assert_eq!(scratch.check("pi", true, None), (Ok(false), None));
+    }
+
+    #[test]
+    fn a_command_instead_of_the_cli_or_some_hosts_missing_only_warn() {
+        let scratch = Scratch::new("warn", PI_ONLY);
+        assert_eq!(scratch.check("claude", false, None), (Ok(false), None));
+        let some = format!("{PI_ONLY}\n[agents.gemini]\nallow = [\"accounts.google.com\"]\n");
+        let scratch = Scratch::new("some", &some);
+        assert_eq!(scratch.check("gemini", true, None), (Ok(false), None));
+        assert_eq!(scratch.policy(), some);
+    }
 }

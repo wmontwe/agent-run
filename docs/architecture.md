@@ -56,11 +56,11 @@ storage to communicate with the host save process.
 | `gate` | Hold the command until verified mounts are released. Announce attachment readiness. |
 | `podman` | Podman process execution, object namespace and shared-service lifecycle. |
 | `pod` | Project identity, internal network, pod, volumes, stored plan and the record of its checkout. |
-| `agents` | CLI-specific arguments, instructions and session MCP configuration. |
-| `sessions` | Agent-container preparation and arguments, independent of CLI conventions. |
+| `agents` | CLI-specific arguments, instructions, session MCP configuration and each CLI's known login/API hosts (suggestions, never grants). |
+| `sessions` | Agent-container preparation and arguments, independent of CLI conventions; sessions' memory peaks. |
 | `builds` / `buildrun` | Build-container state, typed Gradle/Cargo/Kotlin Toolchain backends and their shared request/queue/output protocol. |
 | `vision` | Per-session display and browser in the build container. |
-| `egress` / `approvals` | Proxy rules, denials, session grants and persistent approval edits (destinations and relay repositories), and the user's engram package declaration. |
+| `egress` / `approvals` | Proxy rules, denials, session grants and persistent approval edits (destinations and relay repositories), whether an agent reaches its known hosts, the policy `agent init` writes, and the user's engram package declaration. |
 | `relay` / `mirror` | Restricted GitHub API access and dependency repository configuration. |
 | `engram` | Separate context service, socket/mounts and requested host saves. |
 | `cleanup` | Which projects `agent cleanup` removes, from the volumes, records, running pods and pending saves that exist. |
@@ -283,6 +283,15 @@ permit named host/port HTTP access.
   through shared services remains shared. Build-only grants restrict direct proxy access,
   not an agent's ability to delegate arbitrary build code or extract build credentials
   through that code.
+- The supported build systems' dependency sources (Gradle and Android, Kotlin Toolchain and
+  its JDKs, crates.io) are built in, build-only, so builds work without configuration; the
+  policy adds to them or replaces one by name or upstream. They never reach agents directly.
+- Each agent CLI's known login and API hosts are suggestions, never implicit grants. They
+  reach the policy only after the user says yes, with what they grant shown: by naming the agent in
+  `agent init`, or by answering the offer a start makes when there's no policy yet or the
+  agent would reach nothing. Agent hosts go into that agent's own `[agents.<agent>]` table,
+  never the shared list builds also get. The policy file remains the only persistent source
+  of agents' access: without one, nothing starts.
 - Refuse unapproved names before address resolution, block private/host destinations
   except explicit narrow exceptions, restrict ports/methods and deny by default.
 - The GitHub relay fixes its upstream, restricts repository paths/methods and does not

@@ -8,10 +8,12 @@
 
 mod commands;
 mod engram;
+mod hosts;
 mod repos;
 
 pub use commands::{Project, Scope, allow, parse_destination, revoke};
 pub use engram::{policy_remove_engram, policy_set_engram};
+pub use hosts::{Coverage, agent_table, coverage, new_policy, policy_add_hosts, summary};
 pub use repos::{
     RepoList, RepoProject, RepoScope, SessionRepos, allow_repo, parse_repository, policy_add_repo,
     policy_remove_repo, revoke_repo,
@@ -124,6 +126,9 @@ pub enum List<'a> {
         home: &'a Path,
         agent: &'a str,
     },
+    /// `agents.<agent>.allow`: one agent's destinations in every project, as `agent init` and
+    /// the start's offer write its known hosts.
+    Everywhere { agent: &'a str },
 }
 
 /// Adds `destination` to `list` in the policy text; `None` if it's already there. A project
@@ -227,7 +232,7 @@ fn allow_array<'d>(
 ) -> Result<Option<&'d mut Array>, ApprovalError> {
     let root = doc.as_table_mut() as &mut dyn TableLike;
     let (table, path): (&mut dyn TableLike, String) = match list {
-        List::Global => (root, String::new()),
+        List::Global | List::Everywhere { .. } => (root, String::new()),
         List::Agent { checkout, home, .. } => {
             let Some(projects) = child(root, "projects", create, Style::Implicit, "projects")?
             else {
@@ -242,10 +247,11 @@ fn allow_array<'d>(
         }
     };
     // Inside a project table, dotted keys keep the path on one line, as in the design's sample;
-    // the global list gets a `[network.project]` header.
+    // the global lists get a header: `[network.project]`, `[agents.<agent>]`.
     let (outer, inner, first, second) = match list {
         List::Global => (Style::Implicit, Style::Header, "network", "project"),
         List::Agent { agent, .. } => (Style::Dotted, Style::Dotted, "agents", agent),
+        List::Everywhere { agent } => (Style::Implicit, Style::Header, "agents", agent),
     };
     let Some(network) = child(table, first, create, outer, &format!("{path}{first}"))? else {
         return Ok(None);

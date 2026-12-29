@@ -18,11 +18,14 @@ allow = ["registry.npmjs.org"]
 
 ### Cloud providers
 
-The README uses a local model. To use a cloud provider, add its hosts to that agent's
-`allow` list and use its login or credential settings inside the session. In Pi, use
-`/login` to sign in and `/model` to choose a model.
+`agent init claude` (or `codex`, `gemini`) writes the agent's login and API hosts to its
+own table, keeping your comments. A start that would reach nothing offers the same. For
+any other provider, add its hosts to that agent's `allow` list and use its login or
+credential settings inside the session. In Pi, use `/login` to sign in and `/model` to
+choose a model.
 
-Use shared grants sparingly. Agent-specific destinations belong in their own sections:
+Use shared grants sparingly. Agent-specific destinations belong in their own sections.
+These are the hosts `agent init` writes, plus an example for Pi:
 
 ```toml
 [agents.claude]
@@ -98,8 +101,8 @@ package installed from npm or git inside the container needs `registry.npmjs.org
 
 ## Other agents
 
-Add the agent's network hosts from [Agent network access](#agent-network-access), then run
-its command from the project root:
+Add the agent's network hosts with `agent init <agent>` (see
+[Agent network access](#agent-network-access)), then run its command from the project root:
 
 ```sh
 agent claude
@@ -121,7 +124,7 @@ Defaults can be written explicitly:
 
 ```toml
 [agents]
-memory = "2g"
+memory = "1g"
 cpus = 2
 
 [builds]
@@ -137,6 +140,18 @@ number of builds allowed simultaneously per project, not across all projects.
 These are caps, not reservations. All containers still share the Podman machine's CPU
 and memory limits. Multiple projects can exhaust the VM even when each respects its
 container limit. Memory settings come from policy, not `AGENT_MEMORY`.
+
+When a session ends, agent-run prints its peak memory use against its limit, and warns when
+it came close or the kernel stopped the agent for reaching it. Each peak is also recorded;
+`agent memory` summarizes them by agent (median, 90th percentile, highest, out-of-memory
+stops), to pick a limit that fits:
+
+```sh
+agent memory
+```
+
+For live use, `podman stats` shows every container's memory. Build containers aren't
+recorded: their limit is meant for the largest builds.
 
 Set a build-memory override for one checkout:
 
@@ -221,7 +236,7 @@ Build-only destinations belong in the existing `[builds]` table, not the shared
 
 ```toml
 [builds]
-allow = ["index.crates.io", "static.crates.io"]
+allow = ["packages.example.org"]
 ```
 
 For additions used by just one checkout:
@@ -253,18 +268,25 @@ build-only grants separately and `agent denied` points build denials to `builds.
 
 ## Gradle dependencies
 
-The dependency mirror fetches from explicitly configured remotes:
+Gradle and Android builds work without configuration: the dependency mirror has these remotes
+built in (`agent policy show` lists them):
+
+| Remote | Upstream |
+|---|---|
+| `central` | `https://repo.maven.apache.org/maven2` |
+| `google` | `https://dl.google.com/dl/android/maven2` |
+| `gradle-plugins` | `https://plugins.gradle.org/m2` |
+| `gradle-distributions` | `https://services.gradle.org/distributions` |
+| `android-sdk` | `https://dl.google.com/android/repository` |
+
+Add other repositories deliberately, in `[mirror.remotes]`:
 
 ```toml
 [mirror.remotes]
-central = "https://repo.maven.apache.org/maven2"
-google = "https://dl.google.com/dl/android/maven2"
-gradle-plugins = "https://plugins.gradle.org/m2"
-gradle-distributions = "https://services.gradle.org/distributions"
-android-sdk = "https://dl.google.com/android/repository"
+company = "https://maven.example.com/releases"
 ```
 
-Keep the remotes your project uses and add others deliberately. Gradle repository
+A remote you write with a built-in remote's name or upstream replaces it. Gradle repository
 routing uses these IDs/URLs. An unknown repository does not automatically gain access.
 The Gradle-distribution remote supports wrapper downloads, and the Android remote
 supports SDK package downloads.
@@ -295,13 +317,9 @@ their own download commands (asdf scripts) aren't redirected and fail the same w
 
 ## Rust dependencies
 
-Cargo does not use the Maven/Gradle dependency mirror. To fetch public crates, merge these
-hosts into your existing build-only list (see [Build network access](#build-network-access)):
-
-```toml
-[builds]
-allow = ["index.crates.io", "static.crates.io"]
-```
+Cargo does not use the Maven/Gradle dependency mirror. Builds reach public crates without
+configuration: `index.crates.io` and `static.crates.io` are built into the build-only list
+(see [Build network access](#build-network-access)), which `builds.allow` adds to.
 
 Other registries and Git dependencies need their own deliberate grants. The read-only
 GitHub API relay is not a Git transport and cannot satisfy Cargo Git dependencies.
@@ -327,20 +345,23 @@ Nonstandard host output folders need explicit workspace protection. New folders 
 
 Kotlin Toolchain can't use the egress proxy, so `kotlin-run` points each of its downloads at
 the dependency mirror (Kotlin Toolchain 0.14.0 or newer lets every download address be
-replaced). The mirror needs a remote for each upstream the project uses:
+replaced). The mirror needs a remote for each upstream the project uses. Besides Maven Central, Google's
+repository and the Gradle distributions, these are built in:
+
+| Remote | Upstream |
+|---|---|
+| `kotlin-toolchain` | `https://artifacts-caching-proxy.aws.intellij.net/packages.jetbrains.team/maven/p/amper/amper` |
+| `jetbrains-download` | `https://download.jetbrains.com` (the JDK list) |
+| `adoptium` | `https://github.com/adoptium` (Temurin JDKs) |
+| `jbr` | `https://cache-redirector.jetbrains.com/intellij-jbr` (JetBrains Runtime, for Compose Hot Reload) |
+| `google-downloads` | `https://dl.google.com` (the Android SDK) |
+
+Web targets need these too:
 
 ```toml
 [mirror.remotes]
-central = "https://repo.maven.apache.org/maven2"
-google = "https://dl.google.com/dl/android/maven2"
-kotlin-toolchain = "https://artifacts-caching-proxy.aws.intellij.net/packages.jetbrains.team/maven/p/amper/amper"
-jetbrains-download = "https://download.jetbrains.com"   # the JDK list
-adoptium = "https://github.com/adoptium"                # Temurin JDKs
-jbr = "https://cache-redirector.jetbrains.com/intellij-jbr"  # JetBrains Runtime (Compose Hot Reload)
-google-downloads = "https://dl.google.com"              # the Android SDK
-nodejs = "https://nodejs.org/dist"                      # web targets
-pnpm = "https://github.com/pnpm/pnpm/releases/download" # web targets
-gradle-distributions = "https://services.gradle.org/distributions"  # Android builds
+nodejs = "https://nodejs.org/dist"
+pnpm = "https://github.com/pnpm/pnpm/releases/download"
 
 [builds]
 allow = ["registry.npmjs.org"]  # pnpm's packages, through the proxy

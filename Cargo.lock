@@ -682,6 +682,7 @@ dependencies = [
  "builds",
  "mountplan",
  "pod",
+ "podman",
 ]
 
 [[package]]

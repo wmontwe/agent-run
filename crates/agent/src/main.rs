@@ -4,6 +4,8 @@
 //! ```text
 //! agent claude|codex|gemini|pi [COMMAND [ARGS...]]   a session of that agent here: its CLI,
 //!                                                     or the command instead (`agent claude bash`)
+//! agent init [AGENT...]      create the policy, or add the named agents' login and API hosts
+//!                            to it (in [agents.<agent>], for every project)
 //! agent restart              recreate this checkout's pod, for example after a policy change
 //! agent shutdown [--force]   stop everything agent-run runs; volumes stay. --force ends sessions
 //! agent allow HOST[:PORT] [--session | --project] [--agent NAME]   approve for one agent
@@ -14,6 +16,7 @@
 //! agent engram [PACKAGE | --off]   show, declare (checked first) or remove this project's
 //!                                   engram package in the policy
 //! agent denied               what this project's sessions were refused
+//! agent memory               how much memory ended sessions used, by agent, against the limit
 //! agent policy show          what the policy grants here
 //! agent cleanup [--unknown ID...]   remove what projects whose checkout is gone left behind
 //!                                   (volumes, state) and images rebuilds left; asks first
@@ -33,12 +36,14 @@
 //! `allow`, `revoke`, `engram`, `denied` and `policy show` are about the project whose
 //! checkout holds the current folder.
 //!
-//! Configuration, data and state live in the XDG base directories (`~/.config/agent-run`,
-//! `~/.local/share/agent-run`, `~/.local/state/agent-run`), or all in `$AGENT_RUN_HOME` (tests).
+//! Configuration, data, state and cache live in the XDG base directories (`~/.config/agent-run`,
+//! `~/.local/share/agent-run`, `~/.local/state/agent-run`, `~/.cache/agent-run`), or all in
+//! `$AGENT_RUN_HOME` (tests).
 
 use agent::Paths;
 use agent::approve;
 use agent::cleanup;
+use agent::init;
 use agent::knowledge;
 use agent::moved;
 use agent::session;
@@ -56,6 +61,7 @@ fn main() -> ExitCode {
     let paths = || Paths::from_env("claude");
     let done = |r: Result<(), String>| r.map(|()| ExitCode::SUCCESS);
     let result = match words[..] {
+        ["init", ref names @ ..] => done(paths().and_then(|p| init::init(&p, names))),
         ["restart"] => done(here().and_then(|c| session::restart(&c))),
         ["shutdown"] => done(paths().and_then(|p| session::shutdown(&p, false))),
         ["shutdown", "--force"] => done(paths().and_then(|p| session::shutdown(&p, true))),
@@ -104,13 +110,14 @@ fn main() -> ExitCode {
         ["engram", package] if !package.starts_with('-') => {
             done(here().and_then(|c| approve::engram(&c, Some(Some(package)), &paths()?)))
         }
+        ["memory"] => done(paths().and_then(|p| agent::memory(&p))),
         ["denied"] => done(here().and_then(|c| approve::denied(&c, &paths()?))),
         ["policy", "show"] => done(here().and_then(|c| approve::show(&c, &paths()?))),
         [agent, ref command @ ..] if agents::Agent::parse(agent).is_some() => {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | policy show | cleanup [--here | --unknown ID...] | moved OLD | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
+            "usage: agent {} [COMMAND [ARGS...]] | init [AGENT...] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | memory | policy show | cleanup [--here | --unknown ID...] | moved OLD | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
             names.join("|")
         )),
     };

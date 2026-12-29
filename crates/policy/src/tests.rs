@@ -44,7 +44,14 @@ fn documented_policy_examples_are_valid() {
 fn defaults_when_sections_are_missing() {
     let policy = ok("version = 1");
     assert!(policy.project_allow.is_empty());
-    assert!(policy.build_allow.is_empty());
+    // The supported build systems work without configuration.
+    let builds: Vec<String> = policy.build_allow.iter().map(Destination::short).collect();
+    assert_eq!(builds, DEFAULT_BUILD_ALLOW);
+    assert_eq!(policy.mirror_remotes.len(), DEFAULT_REMOTES.len());
+    assert_eq!(
+        policy.mirror_remotes["central"],
+        "https://repo.maven.apache.org/maven2"
+    );
     assert_eq!(policy.workspace, WorkspaceRules::default());
     assert_eq!(
         (
@@ -52,7 +59,7 @@ fn defaults_when_sections_are_missing() {
             policy.build_memory,
             policy.max_concurrent_builds
         ),
-        (2 << 30, 16 << 30, 1)
+        (1 << 30, 16 << 30, 1)
     );
 }
 
@@ -224,9 +231,9 @@ fn build_allowlists_merge_without_granting_destinations_to_agents() {
 [network.project]
 allow = ["shared.example.org"]
 [builds]
-allow = ["index.crates.io"]
+allow = ["packages.example.org"]
 [projects."/work/app".builds]
-allow = ["static.crates.io", "index.crates.io"]
+allow = ["app.example.org", "packages.example.org", "index.crates.io"]
 [projects."/work/other".builds]
 allow = ["other.example.org"]
 "#);
@@ -234,13 +241,19 @@ allow = ["other.example.org"]
     assert_eq!(
         policy.for_build(app),
         [
+            destination("app.example.org").unwrap(),
             destination("index.crates.io").unwrap(),
+            destination("packages.example.org").unwrap(),
             destination("static.crates.io").unwrap()
         ]
     );
     assert_eq!(
         policy.for_build(Path::new("/work/absent")),
-        [destination("index.crates.io").unwrap()]
+        [
+            destination("index.crates.io").unwrap(),
+            destination("packages.example.org").unwrap(),
+            destination("static.crates.io").unwrap()
+        ]
     );
     assert_eq!(
         policy.for_project(app).allow,
@@ -306,7 +319,7 @@ agents.pi.allow = ["example.org"]
         policy.for_agent(app, "codex").allow.is_empty(),
         "nothing shared between agents"
     );
-    assert_eq!(policy.agent_memory, 2 << 30);
+    assert_eq!(policy.agent_memory, 1 << 30);
 }
 
 #[test]
@@ -359,4 +372,25 @@ fn projects_are_identified_by_their_real_path() {
         "two spellings of one project"
     );
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn configured_remotes_add_to_the_defaults_and_replace_them_by_id_or_upstream() {
+    let policy = ok(r#"version = 1
+[mirror.remotes]
+central = "https://maven.example.com/central"
+maven-central = "https://repo.maven.apache.org/maven2"
+company = "https://maven.example.com/releases"
+"#);
+    let remotes = &policy.mirror_remotes;
+    assert_eq!(remotes["central"], "https://maven.example.com/central");
+    assert_eq!(remotes["company"], "https://maven.example.com/releases");
+    assert!(
+        !remotes
+            .iter()
+            .any(|(id, url)| id != "maven-central" && url == "https://repo.maven.apache.org/maven2"),
+        "one remote per upstream: {remotes:?}"
+    );
+    assert_eq!(remotes["kotlin-toolchain"], DEFAULT_REMOTES[5].1);
+    assert_eq!(remotes.len(), DEFAULT_REMOTES.len() + 2);
 }

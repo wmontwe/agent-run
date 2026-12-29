@@ -2,6 +2,8 @@
 //! gate, with the checkout's mount plan, the agent's folders from the host, the proxy and the
 //! relay in its environment, and the build state to read.
 
+pub mod memory;
+
 use mountplan::Plan;
 use pod::Project;
 use std::fs;

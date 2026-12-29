@@ -67,6 +67,30 @@ impl Agent {
         Agent::ALL.into_iter().find(|a| a.name() == name)
     }
 
+    /// The hosts the CLI's own login and API need, as suggestions to show the user; never
+    /// granted without a yes. Which of them a session uses depends on how it logs in. Pi has
+    /// none: its hosts are its provider's.
+    pub fn hosts(self) -> &'static [&'static str] {
+        match self {
+            // claude.ai only for logins with a claude.ai account; console.anthropic.com for
+            // Console logins that haven't moved to platform.claude.com yet.
+            Agent::Claude => &[
+                "api.anthropic.com",
+                "platform.claude.com",
+                "claude.ai",
+                "console.anthropic.com",
+            ],
+            Agent::Codex => &["api.openai.com", "auth.openai.com", "chatgpt.com"],
+            Agent::Gemini => &[
+                "generativelanguage.googleapis.com",
+                "accounts.google.com",
+                "oauth2.googleapis.com",
+                "cloudcode-pa.googleapis.com",
+            ],
+            Agent::Pi => &[],
+        }
+    }
+
     /// Where the CLI loads its global instructions, relative to its home.
     pub fn instructions(self) -> &'static str {
         match self {
@@ -373,6 +397,24 @@ mod tests {
                 .contains("mcp.json")
         );
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn known_hosts_are_valid_destinations_and_pi_has_none() {
+        for agent in Agent::ALL {
+            for host in agent.hosts() {
+                assert!(
+                    host.contains('.')
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b"-.".contains(&b)),
+                    "{}: {host}",
+                    agent.name()
+                );
+            }
+        }
+        assert!(Agent::Claude.hosts().contains(&"api.anthropic.com"));
+        assert!(Agent::Pi.hosts().is_empty());
     }
 
     #[test]
