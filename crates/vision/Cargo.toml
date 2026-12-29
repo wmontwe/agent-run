@@ -9,3 +9,6 @@ description = "A session's display and browser in the build container."
 [dependencies]
 pod = { path = "../pod" }
 podman = { path = "../podman" }
+
+[dev-dependencies]
+builds = { path = "../builds" }

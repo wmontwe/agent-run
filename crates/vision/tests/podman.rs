@@ -1,7 +1,8 @@
-//! A session's display and browser on their own: started
-//! in a build container, used from a container sharing its network namespace as a pod's
-//! containers do, stopped again. Needs the Podman machine, `localhost/agent-run-build` and an
-//! agent image (`AGENT_RUN_TEST_IMAGE`, default `localhost/agent-run-claude`).
+//! A session's display and browser on their own: the display started in a build container
+//! running the build server, used from an agent's container that shares no network with it,
+//! through `display-run` and `browser-run` with the session's token, stopped again. Needs the
+//! Podman machine, `localhost/agent-run-build` and an agent image (`AGENT_RUN_TEST_IMAGE`,
+//! default `localhost/agent-run-claude`).
 //! Run with `cargo test -p vision -- --ignored`.
 
 use pod::Project;
@@ -10,6 +11,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::thread::sleep;
 use std::time::Duration;
+
+/// The session's token, as the launcher would make it.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn exec(container: &str, env: &[&str], script: &str) -> Output {
     let mut command = Command::new("podman");
@@ -31,21 +35,28 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// MCP over HTTP to the browser server, as the agent's CLI talks to it.
-fn browser(client: &str, port: u32, calls: &[(&str, &str)]) -> String {
-    let mut script = format!(
-        r#"u=http://127.0.0.1:{port}/mcp
-h='-H Content-Type:application/json -H Accept:application/json,text/event-stream'
-id=$(curl -s -D - -o /dev/null $h -d '{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}' $u | tr -d '\r' | sed -n 's/^mcp-session-id: //Ip')
-curl -s $h -H "mcp-session-id: $id" -d '{{"jsonrpc":"2.0","method":"notifications/initialized"}}' $u >/dev/null
-"#
-    );
+/// MCP over `browser-run`, as the agent's CLI talks to it: input stays open long enough for
+/// the answers.
+fn browser(client: &str, calls: &[(&str, &str)]) -> String {
+    let mut lines = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
+    ];
     for (i, (tool, arguments)) in calls.iter().enumerate() {
-        script += &format!(
-            "curl -s --max-time 60 $h -H \"mcp-session-id: $id\" -d '{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}' $u\necho\n",
+        lines.push(format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#,
             i + 2
-        );
+        ));
     }
+    let script = format!(
+        "{{ printf '%s\\n' {}; sleep {}; }} | browser-run",
+        lines
+            .iter()
+            .map(|l| format!("'{l}'"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        10 + 20 * calls.len()
+    );
     text(&exec(client, &[], &script))
 }
 
@@ -68,11 +79,16 @@ fn a_display_and_browser_start_serve_and_stop() {
     let ns = Namespace::new(&format!("vision-test-{}", std::process::id()));
     let _cleanup = Cleanup(ns.clone());
     let project = Project::new(&ns, Path::new("/x/app"));
-    let build = project.build_container();
+    let build = builds::container(&ns, 1);
     let client = ns.name("client");
+    let sockets = ns.name("sockets");
     let agent_image = std::env::var("AGENT_RUN_TEST_IMAGE")
         .unwrap_or_else(|_| "localhost/agent-run-claude".to_owned());
-    // /build-state is the build state volume in a pod; a tmpfs here.
+    podman
+        .run(&["volume", "create", "--label", &ns.label(), &sockets])
+        .unwrap();
+    let socket_mount = format!("{sockets}:/run/agent-run-build");
+    // The build server, with what it needs to start; /build-state is a tmpfs here.
     podman
         .run(&[
             "run",
@@ -84,13 +100,26 @@ fn a_display_and_browser_start_serve_and_stop() {
             "--read-only",
             "--tmpfs",
             "/build-state",
+            "-v",
+            &socket_mount,
+            "-e",
+            "GRADLE_USER_HOME=/tmp/gradle",
+            "-e",
+            "AGENT_RUN_MIRROR=http://mirror:8080",
+            "-e",
+            "AGENT_RUN_JDKS=/opt/jdk/21",
+            "-e",
+            "AGENT_RUN_INIT_SCRIPTS=/etc/agent-run",
+            "-e",
+            "AGENT_RUN_MAX_CONCURRENT=1",
+            "-e",
+            "AGENT_RUN_REGISTRY=/tmp/agent-run-builds",
             "--entrypoint",
-            "sleep",
+            "/usr/local/bin/gradle-run-server",
             "localhost/agent-run-build",
-            "300",
         ])
         .unwrap();
-    // Sharing the build container's network namespace, as a pod's containers do.
+    // No network at all: the socket is its only way to the build container.
     podman
         .run(&[
             "run",
@@ -100,14 +129,28 @@ fn a_display_and_browser_start_serve_and_stop() {
             "--label",
             &ns.label(),
             "--network",
-            &format!("container:{build}"),
+            "none",
+            "-v",
+            &format!("{socket_mount}:ro"),
+            "-e",
+            &format!("AGENT_RUN_BUILD_TOKEN={TOKEN}"),
             "--entrypoint",
             "sleep",
             &agent_image,
-            "300",
+            "600",
         ])
         .unwrap();
-    let (display, port) = (2, vision::browser_port(2));
+    sleep(Duration::from_secs(1));
+    let display = 2;
+    let state = builds::build_state(&project);
+    for args in [
+        vec!["project", "add", &project.id, "/x/app", &state, "/tmp/home"],
+        vec!["session", "add", TOKEN, &project.id, ":2"],
+    ] {
+        let mut command = vec!["exec", &build, "gradle-run-server"];
+        command.extend(args);
+        podman.run(&command).unwrap();
+    }
     let mut failures = Vec::new();
     let mut check = |name: &str, ok: bool, detail: String| {
         if !ok {
@@ -115,7 +158,8 @@ fn a_display_and_browser_start_serve_and_stop() {
         }
     };
 
-    vision::start(&podman, &project, display, "session").unwrap();
+    vision::start(&podman, &build, display).unwrap();
+    vision::connect(&podman, &client, display).unwrap();
     exec(
         &build,
         &[],
@@ -153,14 +197,13 @@ fn a_display_and_browser_start_serve_and_stop() {
 
     let page = browser(
         &client,
-        port,
         &[
             ("browser_navigate", r#"{"url":"http://localhost:8800/"}"#),
             ("browser_take_screenshot", "{}"),
         ],
     );
     check(
-        "the browser opens a page on localhost",
+        "the browser opens a page on the build container's localhost",
         page.contains("agent-run-page"),
         page.chars().take(400).collect(),
     );
@@ -169,10 +212,16 @@ fn a_display_and_browser_start_serve_and_stop() {
         page.contains("image/png") || page.contains("image/jpeg"),
         String::new(),
     );
-    let shots = exec(&build, &[], "ls /build-state/screenshots/session");
+    let shots = exec(
+        &build,
+        &[],
+        &format!(
+            "ls -R {state}/screenshots; find {state}/screenshots/display-2 -name '*.png' -size +0 | grep -q ."
+        ),
+    );
     check(
-        "screenshots land in the build state",
-        shots.status.success() && !text(&shots).trim().is_empty(),
+        "screenshots land in the project's build state",
+        shots.status.success(),
         text(&shots),
     );
     let windows = text(&exec(&client, &["DISPLAY=:2"], "xwininfo -root -tree"));
@@ -191,21 +240,27 @@ fn a_display_and_browser_start_serve_and_stop() {
         shot.status.success(),
         text(&shot),
     );
-    let tcp = exec(&client, &[], "bash -c 'echo > /dev/tcp/127.0.0.1/6002'");
+    for bridge in ["display-run", "browser-run"] {
+        let refused = exec(
+            &client,
+            &[&format!("AGENT_RUN_BUILD_TOKEN={}", "f".repeat(32))],
+            &format!("echo | {bridge}"),
+        );
+        check(
+            &format!("{bridge} with another token reaches nothing"),
+            !refused.status.success() && text(&refused).contains("isn't registered"),
+            text(&refused),
+        );
+    }
+    let tcp = exec(&build, &[], "bash -c 'echo > /dev/tcp/127.0.0.1/6002'");
     check(
         "the display doesn't listen on TCP",
         !tcp.status.success(),
         String::new(),
     );
 
-    vision::stop(&podman, &project, display).unwrap();
+    vision::stop(&podman, &build, display).unwrap();
     sleep(Duration::from_secs(1));
-    let gone = exec(
-        &client,
-        &[],
-        &format!("curl -s --max-time 3 http://127.0.0.1:{port}/mcp"),
-    );
-    check("stop ends the browser", !gone.status.success(), text(&gone));
     let display_gone = exec(&client, &["DISPLAY=:2"], "xwininfo -root");
     check(
         "stop ends the display",

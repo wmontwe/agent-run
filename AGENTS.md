@@ -27,12 +27,12 @@ it can write. agent-run enforces protections before the command runs.
 | `crates/mirror` | The dependency mirror's configuration and allowlist |
 | `crates/agents` | Each agent CLI's conventions: its command line with the session's MCP servers, its global instructions, its files, its known login and API hosts |
 | `crates/sessions` | An agent session's container: host mounts, environment and Podman arguments; its memory peaks (`agent memory`) |
-| `crates/builds` | The build container: volumes, settings, Podman arguments |
-| `crates/vision` | A session's display and browser in the build container, and its MCP entry |
+| `crates/builds` | The shared build containers: which one serves a project, when one starts anew, volumes, settings, Podman arguments |
+| `crates/vision` | A session's display and browser in its build container, and its MCP entry |
 | `crates/engram` | A project's engram service: its container, socket, the agent's read-only mounts, the save on the host |
 | `crates/cleanup` | What `agent cleanup` removes: projects whose recorded checkout is gone, from what exists |
 | `crates/knowledge` | The knowledge folder's GitHub repositories: one commit each, the Git steps on the host, the index for agents |
-| `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run`, `mise-run` and their shared server in the build container (Linux, static) |
+| `crates/buildrun` | `gradle-run`, `cargo-run`, `kotlin-run`, `mise-run`, the `browser-run` and `display-run` bridges, and their shared server in the build container: session tokens, the cold start (Linux, static) |
 | `crates/agent` | The launcher: runs the steps in order and prints progress. `services.rs` wires the shared services |
 | `bin/agent` | Builds and runs the launcher |
 | `image/` | The agent image (`Containerfile`, built with the gate, `gradle-run`, `cargo-run`, `kotlin-run` and `mise-run`) |
@@ -86,7 +86,6 @@ and isolated namespaces, never personal credentials or the real agent-run folder
 (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`). Explicitly
 set `AGENT_RUN_TEST_ENGRAM_CORE` to a disposable engram-core with its CLI and MCP jars built and
 an executable `bin/engram`, and
-`AGENT_RUN_TEST_WRAPPER_FROM` to a disposable checkout containing a Gradle wrapper, and
 `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM` to a Kotlin Toolchain `kotlin` wrapper pinning 0.14.0 or
 newer, before running. Use these explicit paths instead of the engram tests' personal-directory defaults.
 
@@ -108,8 +107,8 @@ suites as verification gaps.
   localhost/agent-run-github-relay proxy/github-relay`), the mirror's
   `localhost/agent-run-mirror` (`proxy/mirror`). The agent's suites start real sessions with
   `tests/common` (a scratch home and namespace, removed afterwards) and build the images if
-  they're missing. `builds` also needs `AGENT_RUN_TEST_WRAPPER_FROM`, a checkout to copy a
-  Gradle wrapper from, `kotlin` needs `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM`, a 0.14.0
+  they're missing. `builds` copies the Gradle wrapper in `crates/agent/tests/fixtures` (run it with
+  `--test-threads=1`: its tests share a namespace), `kotlin` needs `AGENT_RUN_TEST_KOTLIN_WRAPPER_FROM`, a 0.14.0
   or newer `kotlin` wrapper to copy, and `agents` builds the Codex, Gemini and Pi images. The engram tests
   copy engram-core with its built jars. `rust` tests `cargo-run` with an offline disposable
   project and host-target sentinels; it needs no Gradle wrapper fixture. `mise` installs a locked
@@ -129,4 +128,7 @@ suites as verification gaps.
   `feat(engram): use engram's own commands for the service and mounts` or
   `fix(buildrun): refresh stale Kotlin JDK catalogs at startup`. Types: `feat`, `fix`, `docs`,
   `test`, `refactor`, `chore`, `build`, `ci`. A breaking change adds `!` after the type or scope.
-- Never add generated files or test fixtures.
+- Never add generated files or test fixtures. The one exception is the Gradle build in
+  `crates/agent/tests/fixtures/gradle-wrapper`, whose wrapper the `builds` tests use: update it
+  with `gradle wrapper --gradle-version <version>` there, and `WRAPPER_JAR_SHA256` in
+  `crates/agent/tests/builds.rs` to the SHA-256 Gradle publishes for the new jar.

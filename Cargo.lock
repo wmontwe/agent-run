@@ -137,6 +137,7 @@ name = "builds"
 version = "0.1.0"
 dependencies = [
  "buildrun",
+ "getrandom 0.4.4",
  "mountplan",
  "pod",
  "podman",
@@ -679,7 +680,6 @@ dependencies = [
 name = "sessions"
 version = "0.1.0"
 dependencies = [
- "builds",
  "mountplan",
  "pod",
  "podman",
@@ -892,6 +892,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "vision"
 version = "0.1.0"
 dependencies = [
+ "builds",
  "pod",
  "podman",
 ]

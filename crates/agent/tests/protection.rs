@@ -100,7 +100,7 @@ fn committed_idea_files_are_visible_without_local_metadata_or_false_deletions() 
     )
     .expect("session starts");
     let mut failures = Vec::new();
-    let build = session.project.build_container();
+    let build = session.build_container.clone();
     for container in [&session.name, &build] {
         for (allowed, script) in [
             (true, "grep -qx committed .idea/shared.xml"),
@@ -250,7 +250,7 @@ fn a_session_protects_what_the_design_says() {
     let mut failures = Vec::new();
     // The build container runs what agents write (build scripts), so it gets the same
     // protection; the GitHub probes don't apply there.
-    let build = session.project.build_container();
+    let build = session.build_container.clone();
     for (name, script) in refused {
         if agent_can(&container, &root, script) {
             failures.push(format!("allowed, should be refused: {name}"));
@@ -269,16 +269,17 @@ fn a_session_protects_what_the_design_says() {
             failures.push(format!("refused, should be allowed: {name}"));
         }
     }
+    let build_writes = format!("touch /build-state/{}/from-build", session.project.id);
     for (name, can, script) in [
         (
             "agents write the build state",
             false,
-            (&container, "touch /build-state/from-agent"),
+            (&container, "cd /build-state/* && touch from-agent"),
         ),
         (
             "the build container writes the build state",
             true,
-            (&build, "touch /build-state/from-build"),
+            (&build, build_writes.as_str()),
         ),
         (
             "agents reach the build server",

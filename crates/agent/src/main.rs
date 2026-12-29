@@ -7,6 +7,7 @@
 //! agent init [AGENT...]      create the policy, or add the named agents' login and API hosts
 //!                            to it (in [agents.<agent>], for every project)
 //! agent restart              recreate this checkout's pod, for example after a policy change
+//! agent restart --builds     start the build containers anew between builds; sessions keep running
 //! agent shutdown [--force]   stop everything agent-run runs; volumes stay. --force ends sessions
 //! agent allow HOST[:PORT] [--session | --project] [--agent NAME]   approve for one agent
 //! agent revoke HOST[:PORT] [--agent NAME | --global]                withdraw an approval
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
     let result = match words[..] {
         ["init", ref names @ ..] => done(paths().and_then(|p| init::init(&p, names))),
         ["restart"] => done(here().and_then(|c| session::restart(&c))),
+        ["restart", "--builds"] => done(paths().and_then(|p| session::restart_builds(&p))),
         ["shutdown"] => done(paths().and_then(|p| session::shutdown(&p, false))),
         ["shutdown", "--force"] => done(paths().and_then(|p| session::shutdown(&p, true))),
         ["cleanup"] => done(paths().and_then(|p| cleanup::cleanup(&p, &[]))),
@@ -117,7 +119,7 @@ fn main() -> ExitCode {
             here().and_then(|c| run(agent, &c, &args[1..1 + command.len()]))
         }
         _ => Err(format!(
-            "usage: agent {} [COMMAND [ARGS...]] | init [AGENT...] | restart | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | memory | policy show | cleanup [--here | --unknown ID...] | moved OLD | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
+            "usage: agent {} [COMMAND [ARGS...]] | init [AGENT...] | restart [--builds] | shutdown [--force] | allow HOST[:PORT] [--session|--project] [--agent NAME] | revoke HOST[:PORT] [--agent NAME | --global] | allow --github OWNER/REPO [--session|--project|--global] | revoke --github OWNER/REPO [--global] | engram [PACKAGE | --off] | denied | memory | policy show | cleanup [--here | --unknown ID...] | moved OLD | uninstall [--all] | knowledge [list | add OWNER/REPO[@REF] | remove OWNER/REPO | update OWNER/REPO|--all]",
             names.join("|")
         )),
     };

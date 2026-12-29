@@ -212,7 +212,7 @@ fn engram_reads_and_writes_through_its_service_and_saves_on_the_host() {
     );
     // Builds read the checkout too: a dangling link fails Gradle's input snapshots.
     let build = exec(
-        &session.project.build_container(),
+        &session.build_container,
         &checkout,
         "cat CLAUDE.local.md .claude/skills/demo/SKILL.md && ! touch CLAUDE.local.md",
     );

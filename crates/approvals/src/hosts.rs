@@ -188,7 +188,7 @@ mod tests {
 
 # Resources for every session.
 [agents]
-memory = "2g"
+memory = "1g"
 cpus = 2
 
 [agents.pi]
@@ -262,18 +262,20 @@ read-only = [".git", "gradle/wrapper"]
 
     #[test]
     fn the_summary_names_what_a_new_policy_grants() {
-        let summary = summary(&new_policy(&[("claude", CLAUDE)]).unwrap()).unwrap();
+        let text = summary(&new_policy(&[("claude", CLAUDE)]).unwrap()).unwrap();
         for shown in [
             "claude reaches:",
             "api.anthropic.com, platform.claude.com",
             "builds download from:",
             "https://repo.maven.apache.org/maven2",
-            "builds also reach:     index.crates.io, static.crates.io",
-            "read-only:             .git, gradle/wrapper",
+            "builds also reach:",
+            "index.crates.io, static.crates.io",
+            "read-only:",
+            ".git, gradle/wrapper",
         ] {
-            assert!(summary.contains(shown), "{shown}:\n{summary}");
+            assert!(text.contains(shown), "{shown}:\n{text}");
         }
-        assert!(!summary.contains("every agent reaches"), "{summary}");
+        assert!(!text.contains("every agent reaches"), "{text}");
         let pi = summary(PI_ONLY).unwrap();
         assert!(pi.contains("pi reaches:"), "{pi}");
         assert!(pi.contains("host.containers.internal:11434"), "{pi}");

@@ -2,7 +2,6 @@
 //! or all of it. The cleanup crate decides what's gone; this lists it, asks, and has each
 //! owner remove its part. Nothing is removed without a yes at the terminal.
 
-use crate::services::Services;
 use crate::{Paths, ask, images, session};
 use ::cleanup::{Found, Inventory, describe, human};
 use pod::Project;
@@ -57,7 +56,6 @@ fn old_images(podman: &Podman) -> Result<Vec<String>, String> {
 /// What a project keeps in the state folder, each part removed by its owner.
 fn forget_state(paths: &Paths, id: &str) -> Result<(), String> {
     approvals::Session::clear_project(&paths.state, id).map_err(|e| e.to_string())?;
-    Services::forget_build(paths, id);
     pod::forget(&paths.state, id).map_err(|e| e.to_string())?;
     for dir in [paths.engram_requests(id), paths.engram_command(id)] {
         remove(&dir, fs::remove_dir_all(&dir))?;

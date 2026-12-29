@@ -26,6 +26,8 @@ pub struct Session {
     meter: Option<Meter>,
     /// Its display (and browser) in the build container.
     pub display: u32,
+    /// The build container that runs its builds, display and browser.
+    pub build_container: String,
     pub project: Project,
     pub plan: Plan,
     slot: Slot,
@@ -45,11 +47,16 @@ struct Slot {
     session_dir: PathBuf,
     /// The session's proxy user, once it has one: what it reaches is its agent's.
     proxy_user: Option<String>,
+    /// The session's build container and token, once the container knows it.
+    build_token: Option<(String, String)>,
 }
 
 impl Slot {
-    fn release(&self, podman: &Podman, paths: &Paths, project: &Project) {
-        let _ = vision::stop(podman, project, self.display);
+    fn release(&self, podman: &Podman, paths: &Paths) {
+        if let Some((container, token)) = &self.build_token {
+            let _ = builds::remove_session(podman, container, token);
+            let _ = vision::stop(podman, container, self.display);
+        }
         if let Some(user) = &self.proxy_user {
             Services::forget(paths, user);
         }
@@ -180,44 +187,63 @@ pub fn prepare(
                 }
                 Ok(plan)
             })?;
-            let build_identity = Services::build_identity(&podman, &paths, &project)?;
+            let build_identity = Services::build_identity(&paths)?;
             progress.step("services", || {
                 Services::new(&podman, &paths).start(&policy, &paths, &project.network())
             })?;
-            progress.step("build container", || {
-                let settings = builds::Settings {
-                    image: images::BUILD,
-                    proxy: Some((&build_identity.user, &build_identity.url)),
-                    memory: policy.for_project(checkout).build_memory,
-                    cpus: policy.build_cpus,
-                    max_concurrent: policy.max_concurrent_builds,
-                    mirror_remotes: policy
-                        .mirror_remotes
-                        .iter()
-                        .map(|(id, url)| format!("{id}={url}"))
-                        .collect(),
-                    mirror_url: mirror::URL,
-                    mirror_ca: &services::mirror_tls(&paths).ca_cert(),
-                    jdk_list: mirror::jdk_list_url(&policy.mirror_remotes),
-                    sdk_dir: sdk_dir.as_deref(),
-                    host_sdk: sdk_dir
-                        .clone()
-                        .or_else(|| std::env::var_os("ANDROID_HOME").map(PathBuf::from))
-                        .or(Some(home.join("Library/Android/sdk"))),
-                    licenses_copied: &paths.licenses(&project.id),
+            let build_container = progress.step("build container", || {
+                let mirror_ca = services::mirror_tls(&paths).ca_cert();
+                let licenses = paths.licenses(&project.id);
+                let settings = build_settings(
+                    &policy,
+                    &build_identity,
+                    &mirror_ca,
+                    sdk_dir.clone(),
+                    &home,
+                    &licenses,
+                );
+                let running = build_sessions(&podman, &paths, policy.build_containers);
+                let joining = builds::Member {
+                    project: &project,
+                    plan: &plan,
+                    sdk_dir: sdk_dir.clone(),
                     link_mounts: engram
                         .as_ref()
                         .map(engram::Engram::link_mounts)
                         .unwrap_or_default(),
+                    container: container_of(&running, &project),
                 };
-                builds::ensure(&podman, &project, &plan, &settings)
+                let others = build_members(&podman, &paths, &policy, &home)?;
+                let others: Vec<builds::Member> = others
+                    .iter()
+                    .filter(|(other, ..)| other.id != project.id)
+                    .map(|(project, plan, sdk_dir, link_mounts)| builds::Member {
+                        project,
+                        plan,
+                        sdk_dir: sdk_dir.clone(),
+                        link_mounts: link_mounts.clone(),
+                        container: container_of(&running, project),
+                    })
+                    .collect();
+                let ready = builds::ensure(
+                    &podman,
+                    &joining,
+                    &others,
+                    &settings,
+                    false,
+                    crate::signals::stopped,
+                )?;
+                if ready.created {
+                    restore_sessions(&podman, &paths, &running, &ready.container);
+                }
+                Ok(ready.container)
             })?;
             if let Some(engram) = &engram {
                 progress.step("engram", || {
                     engram.ensure(&podman, &project, images::BUILD, &save_requests)
                 })?;
             }
-            // The display number is unique among the pod's sessions: it names the session.
+            // The display number is unique among the namespace's sessions: it names the session.
             let display = vision::free_display(&podman, &project)?;
             let name = project.session_container(agent, display);
             let mut slot = Slot {
@@ -225,12 +251,27 @@ pub fn prepare(
                 name: name.clone(),
                 display,
                 proxy_user: None,
+                build_token: None,
             };
             let started = (|| -> Result<(), String> {
                 let (proxy_user, proxy_url) = Services::identity(&paths, agent)?;
                 slot.proxy_user = Some(proxy_user.clone());
+                let token = builds::token()?;
+                // Kept on the host, so a build container started anew learns it again.
+                save_build_session(
+                    &slot.session_dir,
+                    &BuildSession {
+                        name: name.clone(),
+                        token: token.clone(),
+                        checkout: project.checkout.clone(),
+                        display,
+                        container: build_container.clone(),
+                    },
+                )?;
+                builds::add_session(&podman, &build_container, &project, &token, display)?;
+                slot.build_token = Some((build_container.clone(), token.clone()));
                 progress.step("display and browser", || {
-                    vision::start(&podman, &project, display, &name)
+                    vision::start(&podman, &build_container, display)
                 })?;
                 progress.step("container", || {
                     let host = sessions::Host {
@@ -239,9 +280,12 @@ pub fn prepare(
                         knowledge: paths.knowledge.clone(),
                     };
                     let mut extra = vision::container_args(display);
-                    let mut servers = vec![agents::Server::Http {
+                    extra.extend(builds::agent_args(&project, &build_container, &token));
+                    let (browser, browser_args) = vision::browser_server();
+                    let mut servers = vec![agents::Server::Stdio {
                         name: "playwright".into(),
-                        url: vision::browser_url(display),
+                        command: browser,
+                        args: browser_args,
                     }];
                     if let Some(engram) = &engram {
                         extra.extend(
@@ -298,12 +342,13 @@ pub fn prepare(
                     let command = command.map(<[String]>::to_vec).unwrap_or(launch.command);
                     let args = sessions::run_args(&project, &plan, &host, &settings, &command)?;
                     podman.run(&args).map(|_| ()).map_err(|e| e.to_string())?;
+                    vision::connect(&podman, &name, display)?;
                     // The session's own rules, before the gate releases it.
                     Services::new(&podman, &paths).rules(&paths)
                 })
             })();
             if let Err(e) = started {
-                slot.release(&cleanup, &paths, &project);
+                slot.release(&cleanup, &paths);
                 return Err(e);
             }
             Ok((plan, slot))
@@ -331,6 +376,11 @@ pub fn prepare(
         agent: agent.to_owned(),
         meter: None,
         display: slot.display,
+        build_container: slot
+            .build_token
+            .as_ref()
+            .map(|(container, _)| container.clone())
+            .unwrap_or_default(),
         slot,
         engram,
         project,
@@ -435,13 +485,15 @@ impl Session {
 
     /// The session's peak memory use, against its limit: reported, and recorded for
     /// `agent memory`. An out-of-memory stop reached the limit, whatever was last sampled.
-    fn report_memory(&self, peak: u64) {
+    fn report_memory(&self, peaks: Peaks) {
+        let peak = peaks.peak;
         let out_of_memory = sessions::memory::out_of_memory(&self.podman, &self.name);
         let limit = self.policy.agent_memory;
         let record = sessions::memory::Record {
             agent: self.agent.clone(),
             project: self.project.id.clone(),
             peak: if out_of_memory { peak.max(limit) } else { peak },
+            own: peaks.own,
             limit,
             out_of_memory,
         };
@@ -454,11 +506,11 @@ impl Session {
     /// Stops the container; with the project's last session, its pod goes too. Failures only
     /// warn: the session is over.
     pub fn end(mut self) {
-        let peak = self.meter.take().and_then(Meter::stop);
+        let peaks = self.meter.take().and_then(Meter::stop);
         // Stopped, not removed: the container reserves the slot until it's released.
         let _ = self.podman.run(&["stop", "--time", "5", &self.name]);
-        if let Some(peak) = peak {
-            self.report_memory(peak);
+        if let Some(peaks) = peaks {
+            self.report_memory(peaks);
         }
         // What the session saved: the last requests, then what the saver did meanwhile. Not
         // under the start lock: a save can wait for a passphrase, and starts mustn't.
@@ -479,7 +531,7 @@ impl Session {
         }
         // A session starting now must not take the slot, or set up the pod, while they go.
         let _lock = pod::lock(&self.paths.state);
-        self.slot.release(&self.podman, &self.paths, &self.project);
+        self.slot.release(&self.podman, &self.paths);
         let setup = Setup {
             state_dir: &self.paths.state,
             helper_image: &self.image,
@@ -549,7 +601,14 @@ fn forward(mut from: impl Read, ready: mpsc::Sender<()>, released: &AtomicBool) 
 /// count is gone once it stops. It prints nothing; the peak is reported when the session ends.
 struct Meter {
     stop: Arc<AtomicBool>,
-    thread: thread::JoinHandle<Option<u64>>,
+    thread: thread::JoinHandle<Option<Peaks>>,
+}
+
+/// A session's highest memory use, and the highest of the agent's own.
+#[derive(Clone, Copy)]
+struct Peaks {
+    peak: u64,
+    own: Option<u64>,
 }
 
 impl Meter {
@@ -557,10 +616,19 @@ impl Meter {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = thread::spawn(move || {
-            let mut peak = None;
+            let mut peaks: Option<Peaks> = None;
             while !flag.load(Ordering::SeqCst) {
                 if let Some(sample) = sessions::memory::sample(&podman, &container) {
-                    peak = peak.max(Some(sample));
+                    peaks = Some(match peaks {
+                        None => Peaks {
+                            peak: sample.peak,
+                            own: sample.own,
+                        },
+                        Some(p) => Peaks {
+                            peak: p.peak.max(sample.peak),
+                            own: p.own.max(sample.own),
+                        },
+                    });
                 }
                 for _ in 0..50 {
                     if flag.load(Ordering::SeqCst) {
@@ -569,13 +637,13 @@ impl Meter {
                     thread::sleep(Duration::from_millis(100));
                 }
             }
-            peak
+            peaks
         });
         Meter { stop, thread }
     }
 
-    /// The highest sample; `None` if none could be read.
-    fn stop(self) -> Option<u64> {
+    /// The highest samples; `None` if none could be read.
+    fn stop(self) -> Option<Peaks> {
         self.stop.store(true, Ordering::SeqCst);
         self.thread.join().unwrap_or_default()
     }
@@ -760,6 +828,237 @@ fn secret(podman: &Podman, name: &str, content: &str) -> Result<(), String> {
     }
 }
 
+/// The build containers' settings: the policy's, shared by every project. The host SDK (the
+/// project's `sdk.dir`, else the usual places) gives the shared SDK volume its licenses.
+fn build_settings<'a>(
+    policy: &Policy,
+    identity: &'a egress::Identity,
+    mirror_ca: &'a Path,
+    sdk_dir: Option<PathBuf>,
+    home: &Path,
+    licenses_copied: &'a Path,
+) -> builds::Settings<'a> {
+    builds::Settings {
+        image: images::BUILD,
+        proxy: Some((&identity.user, &identity.url)),
+        containers: policy.build_containers,
+        memory: policy.build_memory,
+        cpus: policy.build_cpus,
+        max_concurrent: policy.max_concurrent_builds,
+        mirror_remotes: policy
+            .mirror_remotes
+            .iter()
+            .map(|(id, url)| format!("{id}={url}"))
+            .collect(),
+        mirror_url: mirror::URL,
+        mirror_ca,
+        jdk_list: mirror::jdk_list_url(&policy.mirror_remotes),
+        host_sdk: sdk_dir
+            .or_else(|| std::env::var_os("ANDROID_HOME").map(PathBuf::from))
+            .or(Some(home.join("Library/Android/sdk"))),
+        licenses_copied,
+    }
+}
+
+/// `agent restart --builds`: starts every build container anew between builds (a clean cold
+/// start, the current image and settings), with the projects its running sessions use, whose
+/// sessions keep running: their tokens, displays and browsers come back. A container no
+/// session uses, or beyond `builds.containers`, is removed once no build runs in it. Sessions
+/// in a removed container lose builds until they end.
+pub fn restart_builds(paths: &Paths) -> Result<(), String> {
+    let podman = Podman::default();
+    let policy = paths.load_policy()?;
+    let home = home_dir()?;
+    let _lock = pod::lock(&paths.state).map_err(|e| e.to_string())?;
+    let identity = Services::build_identity(paths)?;
+    let mirror_ca = services::mirror_tls(paths).ca_cert();
+    let running = build_sessions(&podman, paths, policy.build_containers);
+    let members = build_members(&podman, paths, &policy, &home)?;
+    let members: Vec<builds::Member> = members
+        .iter()
+        .map(|(project, plan, sdk_dir, link_mounts)| builds::Member {
+            project,
+            plan,
+            sdk_dir: sdk_dir.clone(),
+            link_mounts: link_mounts.clone(),
+            container: container_of(&running, project),
+        })
+        .collect();
+    let mut kept = Vec::new();
+    for joining in &members {
+        let Some(container) = &joining.container else {
+            continue;
+        };
+        if kept.contains(container) {
+            continue;
+        }
+        let licenses = paths.licenses(&joining.project.id);
+        let settings = build_settings(
+            &policy,
+            &identity,
+            &mirror_ca,
+            joining.sdk_dir.clone(),
+            &home,
+            &licenses,
+        );
+        // `ensure` leaves the joining project out of the others itself.
+        let ready = builds::ensure(
+            &podman,
+            joining,
+            &members,
+            &settings,
+            true,
+            crate::signals::stopped,
+        )?;
+        restore_sessions(&podman, paths, &running, &ready.container);
+        eprintln!("agent-run: started {} anew", ready.container);
+        kept.push(ready.container);
+    }
+    for container in builds::containers(&podman, &paths.namespace)? {
+        if !kept.contains(&container) {
+            builds::remove(&podman, &container, crate::signals::stopped)?;
+            eprintln!(
+                "agent-run: removed {container}: no running session uses it, or builds.containers allows fewer"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A project the build containers may serve: as its pod planned it, with its SDK folder and
+/// link mounts.
+type BuildMember = (Project, Plan, Option<PathBuf>, Vec<String>);
+
+/// The projects with running pods. One whose stored plan is lost is left out with a warning:
+/// its builds fail until `agent restart` in it.
+fn build_members(
+    podman: &Podman,
+    paths: &Paths,
+    policy: &Policy,
+    home: &Path,
+) -> Result<Vec<BuildMember>, String> {
+    let mut members = Vec::new();
+    for checkout in pod::checkouts(podman, &paths.namespace).map_err(|e| e.to_string())? {
+        let project = Project::new(&paths.namespace, &checkout);
+        let plan = match pod::stored_plan(podman, &project, &paths.state) {
+            Ok(plan) => plan,
+            Err(e) => {
+                eprintln!(
+                    "agent-run: warning: {}: {e}; the build containers leave it out until then",
+                    checkout.display()
+                );
+                continue;
+            }
+        };
+        let sdk_dir = workspace::sdk_dir(&checkout, home).ok().flatten();
+        let link_mounts = policy
+            .for_project(&checkout)
+            .engram
+            .map(engram::Engram::resolve)
+            .and_then(Result::ok)
+            .map(|e| e.link_mounts())
+            .unwrap_or_default();
+        members.push((project, plan, sdk_dir, link_mounts));
+    }
+    Ok(members)
+}
+
+/// Where a session keeps its build registration, on the host.
+const BUILD_SESSION: &str = "build-session";
+
+/// A running session's build registration: what a build container started anew learns again.
+struct BuildSession {
+    /// The session's container.
+    name: String,
+    token: String,
+    checkout: PathBuf,
+    display: u32,
+    /// The build container whose socket the session mounts.
+    container: String,
+}
+
+fn save_build_session(session_dir: &Path, session: &BuildSession) -> Result<(), String> {
+    fs::create_dir_all(session_dir).map_err(|e| format!("{}: {e}", session_dir.display()))?;
+    let file = session_dir.join(BUILD_SESSION);
+    fs::write(
+        &file,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            session.token,
+            session.checkout.display(),
+            session.display,
+            session.container
+        ),
+    )
+    .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The sessions whose containers exist, in one of the `containers` build containers allowed.
+/// A session of a container no longer allowed keeps its socket until it ends, but nothing new
+/// joins that container.
+fn build_sessions(podman: &Podman, paths: &Paths, containers: u32) -> Vec<BuildSession> {
+    let allowed: Vec<String> = (1..=containers.max(1))
+        .map(|i| builds::container(&paths.namespace, i))
+        .collect();
+    let dirs = fs::read_dir(paths.state.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut found = Vec::new();
+    for dir in dirs {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        let Ok(text) = fs::read_to_string(dir.path().join(BUILD_SESSION)) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let (Some(token), Some(checkout), Some(Ok(display)), Some(container)) = (
+            lines.next(),
+            lines.next(),
+            lines.next().map(str::parse::<u32>),
+            lines.next(),
+        ) else {
+            continue;
+        };
+        if !allowed.iter().any(|c| c == container)
+            || !podman
+                .exists(podman::Object::Container, &name)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        found.push(BuildSession {
+            name,
+            token: token.to_owned(),
+            checkout: PathBuf::from(checkout),
+            display,
+            container: container.to_owned(),
+        });
+    }
+    found
+}
+
+/// The build container the project's running sessions use, if any.
+fn container_of(sessions: &[BuildSession], project: &Project) -> Option<String> {
+    sessions
+        .iter()
+        .find(|s| s.checkout == project.checkout)
+        .map(|s| s.container.clone())
+}
+
+/// After `container` started anew: each of its sessions' tokens builds again, and its display
+/// and browser run again (their earlier state is gone).
+fn restore_sessions(podman: &Podman, paths: &Paths, sessions: &[BuildSession], container: &str) {
+    for session in sessions.iter().filter(|s| s.container == container) {
+        let project = Project::new(&paths.namespace, &session.checkout);
+        if let Err(e) =
+            builds::add_session(podman, container, &project, &session.token, session.display)
+                .and_then(|()| vision::start(podman, container, session.display))
+        {
+            eprintln!("agent-run: warning: session {}: {e}", session.name);
+        }
+    }
+}
+
 /// After a pod is removed: its session approvals, its rules in the proxy, the services'
 /// connections to its network, the network.
 fn forget_pod(
@@ -770,7 +1069,6 @@ fn forget_pod(
 ) -> Result<(), String> {
     approvals::Session::clear_project(&paths.state, &project.id).map_err(|e| e.to_string())?;
     engram::Engram::remove(podman, project);
-    Services::forget_build(paths, &project.id);
     let services = Services::new(podman, paths);
     if policy.is_some() {
         services.rules(paths)?;

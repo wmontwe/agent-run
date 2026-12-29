@@ -120,7 +120,6 @@ pub fn run_args(
         fs::write(&copy, content).map_err(|e| format!("{}: {e}", copy.display()))?;
         args.extend(["-v".into(), format!("{}:{target}:ro,z", copy.display())]);
     }
-    args.extend(builds::agent_mount(project));
     args.extend(settings.extra.iter().cloned());
     args.extend(plan.podman_args());
     // The gate announces that it waits, so the launcher knows when the terminal is attached.

@@ -405,9 +405,9 @@ mod tests {
             for host in agent.hosts() {
                 assert!(
                     host.contains('.')
-                        && host
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b"-.".contains(&b)),
+                        && host.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || b"-.".contains(&b)),
                     "{}: {host}",
                     agent.name()
                 );

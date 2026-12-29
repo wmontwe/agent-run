@@ -126,7 +126,7 @@ fn kotlin_run_builds_and_runs_through_the_https_mirror() {
     if !exec(
         &agent,
         &root,
-        "test -d build/tasks && ! test -e /build-state/kotlin-toolchain/projects",
+        "test -d build/tasks && ! test -e /build-state/*/kotlin-toolchain/projects",
     )
     .status
     .success()

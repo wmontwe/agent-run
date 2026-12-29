@@ -1,20 +1,18 @@
 #!/bin/sh
-# A session's display and browser in the build container. The launcher runs this detached:
-#   agent-run-display start NUMBER SCREENSHOT_DIR    Xvfb :NUMBER, browser on 7400 + NUMBER
+# A session's display in the build container. The launcher runs this detached:
+#   agent-run-display start NUMBER    Xvfb :NUMBER
 #   agent-run-display stop NUMBER
+# The session's agent reaches it through `display-run` (by its token), its browser through
+# `browser-run`; builds get it as DISPLAY.
 set -eu
 n=$2
 run=/tmp/agent-run-display-$n
 case $1 in
 start)
-    mkdir -p "$run" "$3"
-    # No TCP listener: the pod's containers reach it through X's abstract socket.
+    mkdir -p "$run"
+    # No TCP listener: the build server connects agents to /tmp/.X11-unix/X$n.
     Xvfb ":$n" -screen 0 1920x1080x24 -nolisten tcp >"$run/xvfb.log" 2>&1 &
     echo $! >"$run/xvfb.pid"
-    # Chromium needs a writable home; the container's root is read-only.
-    mkdir -p "$run/home"
-    HOME="$run/home" DISPLAY=":$n" browser-mcp "$((7400 + n))" "$3" >"$run/browser.log" 2>&1 &
-    echo $! >"$run/browser.pid"
     ;;
 stop)
     for pid in "$run"/*.pid; do
@@ -23,7 +21,7 @@ stop)
     rm -rf "$run"
     ;;
 *)
-    echo "usage: agent-run-display start|stop NUMBER [SCREENSHOT_DIR]" >&2
+    echo "usage: agent-run-display start|stop NUMBER" >&2
     exit 2
     ;;
 esac

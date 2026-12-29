@@ -125,13 +125,15 @@ fn base36(mut n: u128) -> String {
 
 /// Makes sure the wrapper finds its distribution in `gradle_home`, downloading it from the
 /// mirror's `gradle-distributions` repository if needed and checking its SHA-256 (the
-/// published one, and the wrapper's own if it names one). Returns a message when it did.
+/// published one, and the wrapper's own if it names one). Tells `say` before it downloads, so a
+/// first build isn't silent for minutes; returns a message when it installed.
 /// Stops when `cancelled`; what it left is redone by the next install.
 pub fn install(
     root: &Path,
     gradle_home: &Path,
     mirror: &str,
     cancelled: &AtomicBool,
+    say: &dyn Fn(String),
 ) -> Result<Option<String>, String> {
     let Some(wrapper) = read_wrapper(root)? else {
         return Ok(None);
@@ -156,6 +158,9 @@ pub fn install(
     );
     let zip = dir.join(file);
     let part = dir.join(format!("{file}.part"));
+    say(format!(
+        "downloading {file} from the mirror (once for every project that uses it)"
+    ));
     curl(&source, &part, cancelled)?;
     let published = curl_text(&format!("{source}.sha256"), cancelled)?;
     let actual = sha256(&part)?;

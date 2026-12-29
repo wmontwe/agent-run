@@ -28,12 +28,14 @@ pub struct Policy {
     pub agent_memory: u64,
     /// CPUs of each agent session's container, on top of the VM's own limit.
     pub agent_cpus: f64,
-    /// Builds a project runs at once; further `gradle-run` calls wait.
+    /// Builds each build container runs at once; further `gradle-run` calls wait.
     pub max_concurrent_builds: u32,
-    /// Memory limit of a project's build container, in bytes.
+    /// Memory limit of each build container, in bytes.
     pub build_memory: u64,
-    /// CPUs of a project's build container, on top of the VM's own limit.
+    /// CPUs of each build container, on top of the VM's own limit.
     pub build_cpus: f64,
+    /// Build containers on this machine, shared by every project; never more run.
+    pub build_containers: u32,
     /// Per-project additions, by canonical-looking absolute checkout path.
     pub projects: BTreeMap<PathBuf, ProjectSettings>,
     /// Each agent's own destinations, by agent name, for every project.
@@ -62,7 +64,6 @@ pub struct WorkspaceRules {
 pub struct ProjectSettings {
     pub allow: Vec<Destination>,
     pub build_allow: Vec<Destination>,
-    pub build_memory: Option<u64>,
     /// Each agent's own approvals in this project.
     pub agents: BTreeMap<String, Grants>,
     /// Repositories the GitHub relay serves to this project only, on top of the global ones.
@@ -88,7 +89,6 @@ impl fmt::Display for Destination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectView<'a> {
     pub allow: Vec<&'a Destination>,
-    pub build_memory: u64,
     pub engram: Option<&'a Path>,
 }
 
@@ -133,9 +133,6 @@ impl Policy {
         allow.dedup();
         ProjectView {
             allow,
-            build_memory: project
-                .and_then(|p| p.build_memory)
-                .unwrap_or(self.build_memory),
             engram: project.and_then(|p| p.engram.as_deref()),
         }
     }
@@ -230,6 +227,13 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
         // yet stays as written.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let project_builds = project.builds;
+        // Every project's builds share the machine's build containers: their size is the
+        // machine's, set once.
+        if project_builds.as_ref().is_some_and(|b| b.memory.is_some()) {
+            return Err(error(format!(
+                "projects.\"{key}\".builds.memory: build containers are shared by every project now; remove it, and set memory in the [builds] table instead"
+            )));
+        }
         let (network_project, network_github) = project
             .network
             .map(|n| (n.project, n.github))
@@ -246,10 +250,6 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
                 &network_project.map(|p| p.allow).unwrap_or_default(),
                 &format!("projects.\"{key}\".network.project.allow"),
             )?,
-            build_memory: project_builds
-                .and_then(|b| b.memory)
-                .map(|m| memory(&m, &format!("projects.\"{key}\".builds.memory")))
-                .transpose()?,
             engram: project
                 .engram
                 .map(|e| {
@@ -316,6 +316,11 @@ pub fn parse(text: &str, home: &Path) -> Result<Policy, PolicyError> {
             .map(|m| memory(&m, "builds.memory"))
             .transpose()?
             .unwrap_or(DEFAULT_BUILD_MEMORY),
+        build_containers: match builds.containers {
+            Some(0) => return Err(error("builds.containers: must be at least 1")),
+            Some(n) => n,
+            None => 1,
+        },
         projects,
         agents: grants(agents.named, "agents")?,
     })

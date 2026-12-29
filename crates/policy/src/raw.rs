@@ -84,6 +84,7 @@ pub struct Builds {
     pub max_concurrent: Option<u32>,
     pub memory: Option<String>,
     pub cpus: Option<f64>,
+    pub containers: Option<u32>,
 }
 
 #[derive(Deserialize)]

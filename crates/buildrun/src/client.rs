@@ -1,8 +1,8 @@
 //! Shared command client. Disconnecting the stream cancels the request.
 
-use crate::{DEFAULT_PORT, Frame, Request, Tool, read_frame, write_request};
+use crate::{DEFAULT_SOCKET, Frame, Request, Tool, read_frame, write_request};
 use std::io::{BufReader, Write};
-use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
 pub fn main(tool: Tool) -> ExitCode {
@@ -16,21 +16,20 @@ pub fn main(tool: Tool) -> ExitCode {
 }
 
 fn run(tool: Tool) -> Result<i32, String> {
-    let port = std::env::var("AGENT_RUN_BUILD_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
-        format!("the project's build container doesn't answer on 127.0.0.1:{port}: {e}")
-    })?;
+    let socket = std::env::var("AGENT_RUN_BUILD_SOCKET").unwrap_or_else(|_| DEFAULT_SOCKET.into());
+    // The session's token: the server knows the project and the display by it.
+    let token = std::env::var("AGENT_RUN_BUILD_TOKEN")
+        .map_err(|_| "AGENT_RUN_BUILD_TOKEN is not set; run builds from an agent-run session")?;
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|e| format!("the build container doesn't answer on {socket}: {e}"))?;
     let cwd = std::env::current_dir().map_err(|e| format!("current folder: {e}"))?;
     let request = Request {
         tool,
+        token,
         cwd: cwd
             .to_str()
             .ok_or("the current folder's name isn't UTF-8")?
             .to_owned(),
-        display: std::env::var("DISPLAY").ok(),
         args: std::env::args().skip(1).collect(),
     };
     write_request(&mut stream, &request).map_err(|e| format!("sending the request: {e}"))?;

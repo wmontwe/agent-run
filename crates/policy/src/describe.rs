@@ -56,6 +56,16 @@ impl Policy {
             ("read-only", list(self.workspace.read_only.iter().cloned())),
             ("private", list(self.workspace.private.iter().cloned())),
             ("agent memory", mib(self.agent_memory)),
+            (
+                "build containers",
+                format!(
+                    "{} of {}, {} CPUs, {} build(s) at once each",
+                    self.build_containers,
+                    mib(self.build_memory),
+                    self.build_cpus,
+                    self.max_concurrent_builds
+                ),
+            ),
         ];
         let mut out = String::from("Every project\n");
         for (key, value) in rows {
@@ -71,7 +81,6 @@ impl Policy {
                 list(self.for_build(checkout).iter().map(Destination::short)),
             ),
         ];
-        project.push(("build memory", mib(view.build_memory)));
         if let Some(engram) = view.engram {
             project.push(("engram", engram.display().to_string()));
         }
@@ -112,5 +121,9 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  agent memory:      1024 MiB\n"), "{text}");
+        assert!(
+            text.contains("  build containers:  1 of 16384 MiB, 8 CPUs, 1 build(s) at once each\n"),
+            "{text}"
+        );
     }
 }

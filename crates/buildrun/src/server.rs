@@ -1,9 +1,13 @@
-//! The build container's side: one server per project, at most `max_concurrent` builds at
-//! once, each with the container's fixed build settings plus request arguments.
+//! The build container's side: one server for the projects the container serves, at most
+//! `max_concurrent` builds at once, each with the container's fixed settings, its project's
+//! (from the registry, by the session's token) and the request's arguments.
 
-use crate::{Frame, Request, Tool, cargo, kotlin, mise, read_request, wrapper, write_frame};
+use crate::registry::{self, Registry};
+use crate::{
+    Frame, Incoming, Request, Tool, cargo, kotlin, mise, read_incoming, wrapper, write_frame,
+};
 use std::io::{BufReader, Read};
-use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,15 +16,18 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The build container's fixed layout and the project's settings, from the environment the
-/// launcher gives the container.
+/// The build container's fixed layout and settings, from the environment the launcher gives
+/// the container, and for a request its project's ([`Config::for_project`]).
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The checkout, at its host path.
+    /// The checkout, at its host path (the request's project).
     pub workspace: PathBuf,
     pub gradle_home: PathBuf,
-    /// The build state volume: build folders, project cache, Kotlin's state.
+    /// The project's build state: build folders, project cache, Kotlin's state.
     pub build_state: PathBuf,
+    /// The project's own home for its builds (`~/.android`, Maven local, tools' caches);
+    /// `None` before a project is chosen.
+    pub home: Option<PathBuf>,
     /// Base URL of the mirror, such as `https://mirror:8443`.
     pub mirror: String,
     /// The image's JDKs, for `org.gradle.java.installations.paths`.
@@ -44,9 +51,12 @@ impl Config {
     pub fn from_env() -> Result<Config, String> {
         let var = |key: &str| std::env::var(key).map_err(|_| format!("{key} is not set"));
         Ok(Config {
-            workspace: PathBuf::from(var("AGENT_RUN_WORKSPACE")?),
+            // Each request's project sets these (`for_project`).
+            workspace: PathBuf::new(),
+            build_state: PathBuf::new(),
+            home: None,
+            private: Vec::new(),
             gradle_home: PathBuf::from(var("GRADLE_USER_HOME")?),
-            build_state: PathBuf::from(var("AGENT_RUN_BUILD_STATE")?),
             mirror: var("AGENT_RUN_MIRROR")?,
             jdks: var("AGENT_RUN_JDKS")?
                 .split(',')
@@ -63,21 +73,26 @@ impl Config {
             jdk_list: std::env::var("AGENT_RUN_JDK_LIST")
                 .ok()
                 .filter(|s| !s.is_empty()),
-            // Paths with `,` are refused by the plan.
-            private: std::env::var("AGENT_RUN_PRIVATE")
-                .unwrap_or_default()
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
         })
+    }
+
+    /// The settings for a build of `project`: the container's, with the project's checkout,
+    /// build state, home and private folders.
+    pub fn for_project(&self, project: &registry::Project) -> Config {
+        Config {
+            workspace: project.workspace.clone(),
+            build_state: project.build_state.clone(),
+            home: Some(project.home.clone()),
+            private: project.private.clone(),
+            ..self.clone()
+        }
     }
 
     /// The options every build gets before the agent's own.
     pub fn options(&self) -> Vec<String> {
         let state = |rel: &str| self.build_state.join(rel).display().to_string();
         let jdks: Vec<String> = self.jdks.iter().map(|j| j.display().to_string()).collect();
-        vec![
+        let mut options = vec![
             "--no-problems-report".into(),
             "--init-script".into(),
             self.init_scripts
@@ -93,16 +108,44 @@ impl Config {
             state("project-cache"),
             format!("-Pkotlin.project.persistent.dir={}", state("kotlin")),
             format!("-Porg.gradle.java.installations.paths={}", jdks.join(",")),
-        ]
+        ];
+        // Projects share daemons, whose `user.home` is the first build's: Maven local follows
+        // the project's own home instead, a build-specific property that doesn't split them.
+        if let Some(home) = &self.home {
+            options.push(format!(
+                "-Dmaven.repo.local={}",
+                home.join(".m2/repository").display()
+            ));
+        }
+        options
     }
 
-    /// The environment every build gets, besides the container's. Android's user folder is
-    /// `~/.android`, in the container's writable home.
+    /// The environment every Gradle build gets, besides the container's: the project's
+    /// checkout and build state for the redirect init script (the container serves every
+    /// project; a shared daemon takes each build's environment). Android's user folder is the
+    /// project's own (`~/.android` would be the shared daemon's).
     pub fn environment(&self) -> Vec<(String, String)> {
-        vec![(
-            "SDK_TEST_BASE_URL".into(),
-            format!("{}/android-sdk/", self.mirror.trim_end_matches('/')),
-        )]
+        let mut env = vec![
+            (
+                "SDK_TEST_BASE_URL".into(),
+                format!("{}/android-sdk/", self.mirror.trim_end_matches('/')),
+            ),
+            (
+                "AGENT_RUN_WORKSPACE".into(),
+                self.workspace.display().to_string(),
+            ),
+            (
+                "AGENT_RUN_BUILD_STATE".into(),
+                self.build_state.display().to_string(),
+            ),
+        ];
+        if let Some(home) = &self.home {
+            env.push((
+                "ANDROID_USER_HOME".into(),
+                home.join(".android").display().to_string(),
+            ));
+        }
+        env
     }
 }
 
@@ -199,18 +242,31 @@ pub(crate) fn checked_cwd(workspace: &Path, cwd: &Path) -> Result<(PathBuf, Path
 }
 
 /// Serves one connection: reads the request, runs the build, streams it back.
-pub fn handle(stream: TcpStream, config: &Config, queue: &Queue, installs: &Mutex<()>) {
+pub fn handle(
+    stream: UnixStream,
+    config: &Config,
+    registry: &Registry,
+    queue: &Queue,
+    installs: &Mutex<()>,
+) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
+    let mut reader = BufReader::new(reader);
+    let incoming = read_incoming(&mut reader);
+    // A browser or display stream: no build, no queue.
+    if let Ok(Incoming::Bridge(bridge, token)) = &incoming {
+        crate::bridge::serve(stream, reader, *bridge, token, registry);
+        return;
+    }
     let writer = Arc::new(Mutex::new(stream));
     let send = |frame: Frame| {
         let mut out = writer.lock().unwrap_or_else(|e| e.into_inner());
         let _ = write_frame(&mut *out, &frame);
     };
-    let mut reader = BufReader::new(reader);
-    let request = match read_request(&mut reader) {
-        Ok(request) => request,
+    let request = match incoming {
+        Ok(Incoming::Build(request)) => request,
+        Ok(Incoming::Bridge(..)) => unreachable!("served above"),
         Err(e) => {
             send(Frame::Err(
                 format!("build server: bad request: {e}; restart the project if its build image is outdated\n")
@@ -235,7 +291,18 @@ pub fn handle(stream: TcpStream, config: &Config, queue: &Queue, installs: &Mute
             cancelled.store(true, Ordering::SeqCst);
         });
     }
-    let code = match run(&request, config, queue, installs, &cancelled, &send, &say) {
+    // The project and the display are the session's, by its token: never the request's.
+    let result = registry
+        .session(&request.token)
+        .and_then(|(session, project)| {
+            let build = Build {
+                request: &request,
+                config: &config.for_project(&project),
+                display: session.display.as_deref(),
+            };
+            run(&build, registry, queue, installs, &cancelled, &send, &say)
+        });
+    let code = match result {
         Ok(code) => code,
         Err(e) => {
             say(e);
@@ -245,15 +312,26 @@ pub fn handle(stream: TcpStream, config: &Config, queue: &Queue, installs: &Mute
     send(Frame::Exit(code));
 }
 
+/// One build: the request, with its project's settings and its session's display.
+struct Build<'a> {
+    request: &'a Request,
+    config: &'a Config,
+    display: Option<&'a str>,
+}
+
+/// Names each running build's marker in the registry.
+static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn run(
-    request: &Request,
-    config: &Config,
+    build: &Build,
+    registry: &Registry,
     queue: &Queue,
     installs: &Mutex<()>,
     cancelled: &AtomicBool,
     send: &(dyn Fn(Frame) + Sync),
     say: &(dyn Fn(String) + Sync),
 ) -> Result<i32, String> {
+    let (request, config) = (build.request, build.config);
     let (workspace, cwd) = checked_cwd(&config.workspace, Path::new(&request.cwd))?;
     let root = match request.tool {
         Tool::Gradle => wrapper_root(&workspace, &cwd)?,
@@ -262,14 +340,17 @@ fn run(
     };
     let Some(_slot) = queue.enter(cancelled, |running| {
         say(format!(
-            "waiting: {running} build(s) of this project running (builds.max-concurrent = {})",
+            "waiting: {running} build(s) running in this build container (builds.max-concurrent = {})",
             queue.max
         ))
     }) else {
         return Ok(130);
     };
+    // While it holds a slot: the launcher recreates the container only when none runs.
+    let _running = registry.running(&format!("{}", BUILDS.fetch_add(1, Ordering::SeqCst)));
     if request.tool == Tool::Gradle && config.command.is_none() {
         // One install at a time; a cancelled request stops waiting, and stops installing.
+        let mut told = false;
         let _one = loop {
             match installs.try_lock() {
                 Ok(guard) => break guard,
@@ -278,12 +359,16 @@ fn run(
                     return Ok(130);
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {
+                    if !told {
+                        say("waiting for another build's Gradle installation".into());
+                        told = true;
+                    }
                     thread::sleep(Duration::from_millis(50))
                 }
             }
         };
         if let Some(message) =
-            wrapper::install(&root, &config.gradle_home, &config.mirror, cancelled)?
+            wrapper::install(&root, &config.gradle_home, &config.mirror, cancelled, say)?
         {
             say(message);
         }
@@ -344,12 +429,16 @@ fn run(
         .current_dir(&cwd)
         .stdin(Stdio::null());
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    match &request.display {
+    match build.display {
         Some(display) => command.env("DISPLAY", display),
         None => command.env_remove("DISPLAY"),
     };
+    // The project's own home: tools' caches and settings under `~` stay the project's.
+    if let Some(home) = &config.home {
+        command.env("HOME", home);
+    }
     // Its own process group: what the build starts goes with it. Gradle's daemons leave the
-    // group (they detach), so the project's shared daemons stay.
+    // group (they detach), so the container's shared daemons stay.
     command.process_group(0);
     let mut child = command.spawn().map_err(|e| {
         format!(
@@ -541,6 +630,7 @@ mod tests {
             workspace: "/w".into(),
             gradle_home: "/gradle".into(),
             build_state: "/build-state".into(),
+            home: None,
             mirror: "https://mirror:8443".into(),
             jdks: vec!["/opt/jdk/17".into(), "/opt/jdk/21".into()],
             init_scripts: "/etc/agent-run".into(),
@@ -563,5 +653,8 @@ mod tests {
             "https://mirror:8443/android-sdk/".into()
         )));
         assert!(!env.iter().any(|(key, _)| key == "ANDROID_USER_HOME"));
+        // The redirect init script's: the container has no project of its own.
+        assert!(env.contains(&("AGENT_RUN_WORKSPACE".into(), "/w".into())));
+        assert!(env.contains(&("AGENT_RUN_BUILD_STATE".into(), "/build-state".into())));
     }
 }

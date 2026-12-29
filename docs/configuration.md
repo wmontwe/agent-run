@@ -131,20 +131,25 @@ cpus = 2
 memory = "16g"
 cpus = 8
 max-concurrent = 1
+containers = 1
 ```
 
-Agent limits apply per session. Build limits apply to each project's build container.
-Its browser/display processes also consume that allocation. `max-concurrent` is the
-number of builds allowed simultaneously per project, not across all projects.
+Agent limits apply per session. Build containers are the machine's, shared by every
+project: `containers` is how many may run, and never more do; `memory`, `cpus` and
+`max-concurrent` apply to each of them. Sessions' displays and browsers run in them too and
+use that allocation. `max-concurrent` is the number of builds a build container runs at once,
+across all the projects it serves; further builds wait and say so.
 
 These are caps, not reservations. All containers still share the Podman machine's CPU
 and memory limits. Multiple projects can exhaust the VM even when each respects its
 container limit. Memory settings come from policy, not `AGENT_MEMORY`.
 
-When a session ends, agent-run prints its peak memory use against its limit, and warns when
-it came close or the kernel stopped the agent for reaching it. Each peak is also recorded;
-`agent memory` summarizes them by agent (median, 90th percentile, highest, out-of-memory
-stops), to pick a limit that fits:
+When a session ends, agent-run prints its peak memory use against its limit, and how much of
+it was the agent's own: the rest is file cache, which the kernel frees when memory runs short.
+It warns when the agent's own memory came close, or when the kernel stopped the agent for
+reaching the limit. Each session is also recorded; `agent memory` summarizes them by agent
+(median, 90th percentile, highest, the agent's own highest, out-of-memory stops), to pick a
+limit that fits:
 
 ```sh
 agent memory
@@ -153,15 +158,11 @@ agent memory
 For live use, `podman stats` shows every container's memory. Build containers aren't
 recorded: their limit is meant for the largest builds.
 
-Set a build-memory override for one checkout:
+A project can't size build containers: they serve every project, and `builds.memory` in a
+`[projects."..."]` table is refused.
 
-```toml
-[projects."~/Projects/app"]
-builds.memory = "20g"
-```
-
-Resource changes affect newly created containers. Restart the project to replace an
-existing build container with updated limits.
+Resource changes affect newly created containers: the build containers take them when they
+start again, between builds.
 
 ## Workspace folders
 
@@ -261,8 +262,8 @@ This is not isolation from an agent's build code: agents can run arbitrary build
 reach build-approved destinations indirectly, and project sessions share build services.
 Use exact HTTPS hosts/ports; build grants do not authorize private/local services.
 
-After updating the launcher, run `agent restart` once to replace older build containers
-that lack the build proxy identity. Later allowlist edits reconcile when a session starts;
+After updating the launcher, the build containers start anew between builds with the build
+proxy identity. Later allowlist edits reconcile when a session starts;
 already-open tunnels can survive revocation until they close. `agent policy show` displays
 build-only grants separately and `agent denied` points build denials to `builds.allow`.
 
@@ -461,7 +462,6 @@ Project tables use checkout paths. `~/` expands to your home directory:
 [projects."~/Projects/app"]
 network.project.allow = ["downloads.example.org"]
 network.github.repos = ["owner/repository"]
-builds.memory = "20g"
 
 [projects."~/Projects/app".agents.pi]
 allow = ["provider.example.org"]
@@ -521,11 +521,12 @@ configuration. Ensure its signing/pinentry setup works on the Mac before using i
 |---|---|
 | Temporary or persistent destination approval | Use `agent allow`/`agent revoke`. Successful application needs no session restart. |
 | Manually edited network/relay settings | Reconcile by starting a session. Use launcher errors to detect failed application. Do not assume file edits are applied immediately. |
-| Mirror remote mappings | Run `agent restart` in each affected project, then start a new session. A running build container retains the mappings from its creation. Another session alone does not update them. |
+| Mirror remote mappings | Start a new session: the build containers take them when they start anew between builds. `agent restart --builds` applies them now. |
 | Workspace protection rules or newly appeared protected folders | `agent restart` before starting the next session. |
-| Build memory/CPU or a stale running build image | `agent restart` to recreate project containers. |
+| `[builds]` settings or a newer build image | As for mirror remote mappings. |
 | Agent resource limits | Start a new session. Existing containers retain their limits. |
 
-`agent restart` ends all sessions in the current project. `agent shutdown` stops idle
+`agent restart` ends all sessions in the current project. `agent restart --builds` keeps
+sessions running. `agent shutdown` stops idle
 infrastructure. `agent shutdown --force` explicitly ends active sessions too. Persistent
 homes and cache volumes remain.

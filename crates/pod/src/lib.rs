@@ -66,22 +66,6 @@ impl Project {
         self.name("-state")
     }
 
-    /// The project's build container, which lives with the pod.
-    pub fn build_container(&self) -> String {
-        self.name("-build")
-    }
-
-    /// The project's Gradle home: caches, daemons' state, wrapper distributions. Kept
-    /// across pods.
-    pub fn gradle_volume(&self) -> String {
-        self.name("-gradle")
-    }
-
-    /// The project's Android SDK. Kept across pods.
-    pub fn android_volume(&self) -> String {
-        self.name("-android")
-    }
-
     /// The project's engram service, outside the pod.
     pub fn engram_container(&self) -> String {
         self.name("-engram")
@@ -256,11 +240,7 @@ fn ensure_prepared(
         if labels.get(RULES_HASH).map(String::as_str) != Some(rules_hash) {
             return Err(PodError::RulesChanged);
         }
-        let stored = fs::read_to_string(&plan_file).map_err(|_| PodError::PlanLost)?;
-        let stored = Plan::from_text(&stored).map_err(|_| PodError::PlanLost)?;
-        if labels.get(PLAN_HASH) != Some(&stored.hash()) {
-            return Err(PodError::PlanLost);
-        }
+        let stored = stored_plan(podman, project, setup.state_dir)?;
         let unprotected = fresh
             .mounts
             .iter()
@@ -342,6 +322,19 @@ fn ensure_prepared(
     Ok((fresh, Ready::Created))
 }
 
+/// The plan the project's running pod started with, checked against the pod's label: what
+/// every container serving the project is verified against, the build container too.
+pub fn stored_plan(podman: &Podman, project: &Project, state_dir: &Path) -> Result<Plan, PodError> {
+    let labels = podman.labels(Object::Pod, &project.pod())?;
+    let plan_file = state_dir.join(format!("{}.plan", project.id));
+    let stored = fs::read_to_string(&plan_file).map_err(|_| PodError::PlanLost)?;
+    let stored = Plan::from_text(&stored).map_err(|_| PodError::PlanLost)?;
+    if labels.get(PLAN_HASH) != Some(&stored.hash()) {
+        return Err(PodError::PlanLost);
+    }
+    Ok(stored)
+}
+
 /// Removes the pod once no session is left in it, running or stopped, so the next session plans
 /// anew. A session a killed launcher left stopped keeps it until `agent restart`.
 /// Returns whether it was removed. Volumes are kept.
@@ -358,12 +351,8 @@ pub fn remove_if_idle(podman: &Podman, project: &Project, setup: &Setup) -> Resu
         "--format",
         "{{.Names}}",
     ])?;
-    // The pod's infra container and its build container aren't sessions.
-    let build = project.build_container();
-    if sessions
-        .lines()
-        .any(|name| !name.ends_with("-infra") && name != build)
-    {
+    // The pod's infra container isn't a session.
+    if sessions.lines().any(|name| !name.ends_with("-infra")) {
         return Ok(false);
     }
     remove(podman, project, setup)?;
@@ -423,6 +412,8 @@ pub fn lock_unless(state_dir: &Path, cancelled: impl Fn() -> bool) -> Result<Sta
 }
 
 /// The suffixes of a project's volumes after its ID ([`Project::volumes`]).
+/// `-gradle` and `-android` are the per-project build volumes of earlier versions, before the
+/// build containers were shared: kept here so cleanup removes them with their project.
 const VOLUME_SUFFIXES: [&str; 4] = ["-state", "-gradle", "-android", "-engram"];
 
 impl Project {

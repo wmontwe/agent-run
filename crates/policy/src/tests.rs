@@ -57,9 +57,10 @@ fn defaults_when_sections_are_missing() {
         (
             policy.agent_memory,
             policy.build_memory,
-            policy.max_concurrent_builds
+            policy.max_concurrent_builds,
+            policy.build_containers
         ),
-        (1 << 30, 16 << 30, 1)
+        (1 << 30, 16 << 30, 1, 1)
     );
 }
 
@@ -168,8 +169,8 @@ fn validates_repos_remotes_and_sizes() {
     assert!(err("version = 1\n[agents]\nmemory = \"2GB\"").contains("agents.memory"));
     assert!(err("version = 1\n[builds]\nmax-concurrent = 0").contains("at least 1"));
     assert_eq!(
-        ok("version = 1\n[agents]\nmemory = \"512m\"").agent_memory,
-        512 << 20
+        ok("version = 1\n[agents]\nmemory = \"768m\"").agent_memory,
+        768 << 20
     );
 }
 
@@ -204,9 +205,9 @@ version = 1
 allow = ["api.anthropic.com"]
 [builds]
 memory = "8g"
+containers = 2
 [projects."~/p"]
 network.project.allow = ["extra.example.org", "api.anthropic.com"]
-builds.memory = "16g"
 "#);
     let view = policy.for_project(Path::new("/Users/me/p"));
     assert_eq!(
@@ -216,13 +217,14 @@ builds.memory = "16g"
             .collect::<Vec<_>>(),
         ["api.anthropic.com", "extra.example.org"]
     );
-    assert_eq!(view.build_memory, 16 << 30);
-    assert_eq!(
-        policy
-            .for_project(Path::new("/Users/me/other"))
-            .build_memory,
-        8 << 30
+    assert_eq!((policy.build_memory, policy.build_containers), (8 << 30, 2));
+    // Build containers are the machine's: a project can't size them.
+    let shared = err("version = 1\n[projects.\"~/p\"]\nbuilds.memory = \"16g\"");
+    assert!(
+        shared.contains("projects.\"~/p\".builds.memory") && shared.contains("[builds] table"),
+        "{shared}"
     );
+    assert!(err("version = 1\n[builds]\ncontainers = 0").contains("at least 1"));
 }
 
 #[test]
@@ -319,7 +321,11 @@ agents.pi.allow = ["example.org"]
         policy.for_agent(app, "codex").allow.is_empty(),
         "nothing shared between agents"
     );
-    assert_eq!(policy.agent_memory, 1 << 30);
+    assert_eq!(
+        policy.agent_memory,
+        2 << 30,
+        "an explicit limit wins over the default"
+    );
 }
 
 #[test]

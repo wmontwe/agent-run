@@ -24,21 +24,20 @@ fn settings<'a>(image: &'a str, sdk: &Path, record: &'a Path) -> builds::Setting
         memory: 1,
         cpus: 1.0,
         max_concurrent: 1,
+        containers: 1,
         mirror_remotes: vec![],
         mirror_url: "",
         mirror_ca: record,
         jdk_list: None,
-        sdk_dir: None,
         host_sdk: Some(sdk.to_path_buf()),
         licenses_copied: record,
-        link_mounts: vec![],
     }
 }
 
 /// The volume's licenses, as `name=content` lines.
 fn in_volume(podman: &Podman, project: &Project) -> String {
     let script = "cd /android/licenses 2>/dev/null && for f in *; do printf '%s=%s\\n' \"$f\" \"$(cat \"$f\")\"; done";
-    let volume = format!("{}:/android", project.android_volume());
+    let volume = format!("{}:/android", builds::android_volume(&project.namespace));
     podman
         .run(&[
             "run",
@@ -67,24 +66,36 @@ fn licenses_reach_the_sdk_volume_whenever_they_change_on_the_host() {
     let record = base.join("project.licenses");
     let project = Project::new(&ns, &base.join("app"));
     fs::create_dir_all(&sdk).unwrap();
-    project.volume(&podman, &project.android_volume()).unwrap();
+    project
+        .volume(&podman, &builds::android_volume(&project.namespace))
+        .unwrap();
     let mut failures = Vec::new();
 
     // No licenses yet on the host, then one accepted.
-    builds::sync_licenses(&podman, &project, &settings(IMAGE, &sdk, &record)).unwrap();
+    builds::sync_licenses(
+        &podman,
+        &builds::android_volume(&ns),
+        &settings(IMAGE, &sdk, &record),
+    )
+    .unwrap();
     fs::create_dir_all(sdk.join("licenses")).unwrap();
     fs::write(sdk.join("licenses/android-sdk-license"), "a1\n").unwrap();
     // A failed copy is retried next time.
     if builds::sync_licenses(
         &podman,
-        &project,
+        &builds::android_volume(&ns),
         &settings("localhost/no-such-image", &sdk, &record),
     )
     .is_ok()
     {
         failures.push("a copy with a missing image succeeded".to_owned());
     }
-    builds::sync_licenses(&podman, &project, &settings(IMAGE, &sdk, &record)).unwrap();
+    builds::sync_licenses(
+        &podman,
+        &builds::android_volume(&ns),
+        &settings(IMAGE, &sdk, &record),
+    )
+    .unwrap();
     if in_volume(&podman, &project) != "android-sdk-license=a1" {
         failures.push(format!(
             "after the first license: {:?}",
@@ -94,7 +105,12 @@ fn licenses_reach_the_sdk_volume_whenever_they_change_on_the_host() {
     // Another license, and a changed one.
     fs::write(sdk.join("licenses/android-sdk-preview-license"), "p1\n").unwrap();
     fs::write(sdk.join("licenses/android-sdk-license"), "a1\na2\n").unwrap();
-    builds::sync_licenses(&podman, &project, &settings(IMAGE, &sdk, &record)).unwrap();
+    builds::sync_licenses(
+        &podman,
+        &builds::android_volume(&ns),
+        &settings(IMAGE, &sdk, &record),
+    )
+    .unwrap();
     let expected = "android-sdk-license=a1\na2\nandroid-sdk-preview-license=p1";
     if in_volume(&podman, &project) != expected {
         failures.push(format!(

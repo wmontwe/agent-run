@@ -67,7 +67,7 @@ fn a_failed_start_leaves_nothing_and_touches_no_running_session() {
         }
         for (kind, name) in [
             ("pod", project.pod()),
-            ("container", project.build_container()),
+            // The build container is the machine's, like the proxy: it stays.
             ("network", project.network()),
         ] {
             if exists(kind, &name) {
@@ -83,7 +83,7 @@ fn a_failed_start_leaves_nothing_and_touches_no_running_session() {
     // With a session running, a failed second start leaves it alone.
     let running =
         session::start("claude", &root, Some(&sleep), scratch.paths()).expect("a session");
-    let before = displays(&running.project.build_container());
+    let before = displays(&running.build_container);
     for step in ["display and browser", "container"] {
         unsafe { std::env::set_var("AGENT_RUN_FAIL_AFTER", step) };
         let _ = session::start("claude", &root, Some(&sleep), scratch.paths());
@@ -93,7 +93,7 @@ fn a_failed_start_leaves_nothing_and_touches_no_running_session() {
                 .into_iter()
                 .map(|f| format!("beside a session, after a failure in {step}: {f}")),
         );
-        let after = displays(&running.project.build_container());
+        let after = displays(&running.build_container);
         if after != before {
             failures.push(format!(
                 "beside a session, after a failure in {step}: displays {after:?}, before {before:?}"
@@ -103,7 +103,7 @@ fn a_failed_start_leaves_nothing_and_touches_no_running_session() {
     for (kind, name) in [
         ("pod", running.project.pod()),
         ("container", running.name.clone()),
-        ("container", running.project.build_container()),
+        ("container", running.build_container.clone()),
     ] {
         if !exists(kind, &name) {
             failures.push(format!("the running session lost its {kind} {name}"));

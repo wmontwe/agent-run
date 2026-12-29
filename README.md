@@ -255,7 +255,17 @@ agent restart
 
 This **ends all agent sessions in the current project** and removes its pod. The next
 launch creates it again. Use it after workspace-rule changes, to protect newly created
-rule folders, or when told that a running build container uses an older image.
+rule folders.
+
+```sh
+agent restart --builds
+```
+
+Starts the build containers anew once no build runs, for a clean cold start with the current
+image and `[builds]` settings. Sessions keep running: their builds, displays and browsers come
+back (a browser's pages don't; an agent may have to reconnect its `playwright` MCP server).
+Without it, a build container whose image or settings changed, or that's older than a day,
+starts anew by itself between builds when the next session starts.
 
 ```sh
 agent shutdown
@@ -272,7 +282,8 @@ Persistent homes, policy, cache volumes and agent logins are retained.
 
 ### Clean up or uninstall
 
-Build caches stay in Podman volumes after sessions end, per project, until removed:
+Build state stays in Podman volumes after sessions end, per project (the Gradle homes and SDK
+are the build containers', shared), until removed:
 
 ```sh
 agent cleanup
@@ -366,7 +377,7 @@ These are **Linux builds**, not macOS builds. Platform-specific code and host in
 still require macOS CI or host tests. For registry permissions, see
 [Rust dependencies](docs/configuration.md#rust-dependencies). Put registry hosts in
 `[builds].allow` for build-only access, not the shared agent/build list. After upgrading existing
-images, run `agent restart` before using the new client or target protections.
+images, start a new session to use the new client; target protections need `agent restart`.
 
 ## Kotlin Toolchain builds
 
@@ -413,12 +424,12 @@ catalog data without discarding other Kotlin caches.
 
 ## Browser and display
 
-Each session gets a display and a browser through its `playwright` MCP server. The browser
-can reach services running in the project's containers at `localhost`. The session can
-also capture windows opened by its builds using `scrot`. Screenshots are available under
-`/build-state/screenshots/<session>`.
-
-Sessions in the same project share a pod network and can access each other's displays.
+Each session gets a display and a browser through its `playwright` MCP server. Both run in
+the build container and are reached through its socket with the session's token, so a
+session reaches only its own. The browser can reach services that builds start in the build
+container at `localhost`; builds of every project share that container, so it can reach
+theirs too. The session can also capture windows opened by its builds using `scrot`.
+Screenshots are available under `/build-state/<project>/screenshots/display-<n>`.
 
 ## Knowledge
 

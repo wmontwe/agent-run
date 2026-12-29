@@ -1,29 +1,26 @@
-//! A session's display and browser: Xvfb and a Playwright
-//! MCP server in the project's build container, one of each per session, numbered within the
-//! pod, started and stopped with the session (`agent-run-display` in the build image).
+//! A session's display and browser in the build container: Xvfb, numbered among all of the
+//! namespace's sessions (the build container serves every project), started and stopped with
+//! the session (`agent-run-display` in the build image), and a Playwright MCP server the build
+//! server starts for each `browser-run` connection. Agents reach both through the build socket,
+//! by their session's token.
 
 use pod::Project;
 use podman::{Object, Podman};
 
 /// The label with a session's display number, on its container.
 pub const DISPLAY_LABEL: &str = "agent-run.display";
-/// Where the browser writes screenshots, in the build state agents read.
-const SCREENSHOTS: &str = "/build-state/screenshots";
 
-/// The smallest display number no session in the pod uses, running or stopped (its launcher
+/// The smallest display number no session of the namespace uses, running or stopped (its launcher
 /// still collects its status and cleans up). Called under the start lock, so two sessions never
 /// pick the same one.
 pub fn free_display(podman: &Podman, project: &Project) -> Result<u32, String> {
     let err = |e: podman::PodmanError| e.to_string();
-    if !podman.exists(Object::Pod, &project.pod()).map_err(err)? {
-        return Ok(1);
-    }
     let names = podman
         .run(&[
             "ps",
             "--all",
             "--filter",
-            &format!("pod={}", project.pod()),
+            &format!("label={}", project.namespace.label()),
             "--format",
             "{{.Names}}",
         ])
@@ -43,11 +40,6 @@ pub fn free_display(podman: &Podman, project: &Project) -> Result<u32, String> {
     Ok((1..).find(|n| !used.contains(n)).unwrap_or(1))
 }
 
-/// The port of the session's browser server on the pod's localhost.
-pub fn browser_port(display: u32) -> u32 {
-    7400 + display
-}
-
 /// What the session's container gets: its display as a label (for [`free_display`]) and as
 /// `DISPLAY`.
 pub fn container_args(display: u32) -> Vec<String> {
@@ -59,39 +51,46 @@ pub fn container_args(display: u32) -> Vec<String> {
     ]
 }
 
-/// The browser's MCP endpoint (streamable HTTP), for the agent's configuration.
-pub fn browser_url(display: u32) -> String {
-    format!("http://127.0.0.1:{}/mcp", browser_port(display))
+/// The browser's MCP server for the agent's configuration: `browser-run` over standard input
+/// and output, which the build server connects to a browser of the session's own (by its token).
+pub fn browser_server() -> (String, Vec<String>) {
+    ("browser-run".into(), vec![])
 }
 
-/// Starts the session's display and browser in the build container.
-pub fn start(
-    podman: &Podman,
-    project: &Project,
-    display: u32,
-    session: &str,
-) -> Result<(), String> {
-    let screenshots = format!("{SCREENSHOTS}/{session}");
+/// Starts the session's display in its build container.
+pub fn start(podman: &Podman, container: &str, display: u32) -> Result<(), String> {
     podman
         .run(&[
             "exec",
             "-d",
-            &project.build_container(),
+            container,
             "agent-run-display",
             "start",
             &display.to_string(),
-            &screenshots,
         ])
         .map(|_| ())
         .map_err(|e| format!("starting the session's display: {e}"))
 }
 
-/// Stops the session's display and browser.
-pub fn stop(podman: &Podman, project: &Project, display: u32) -> Result<(), String> {
+/// Makes `DISPLAY` work in the session's container: X clients connect to a socket there, and
+/// each connection goes through `display-run` to the session's display in the build container.
+/// The containers share no network, so X's own sockets don't reach.
+pub fn connect(podman: &Podman, session: &str, display: u32) -> Result<(), String> {
+    let script = format!(
+        "mkdir -p /tmp/.X11-unix && exec socat UNIX-LISTEN:/tmp/.X11-unix/X{display},fork,mode=0700,unlink-early EXEC:display-run"
+    );
+    podman
+        .run(&["exec", "-d", session, "sh", "-c", &script])
+        .map(|_| ())
+        .map_err(|e| format!("connecting the session's display: {e}"))
+}
+
+/// Stops the session's display.
+pub fn stop(podman: &Podman, container: &str, display: u32) -> Result<(), String> {
     podman
         .run(&[
             "exec",
-            &project.build_container(),
+            container,
             "agent-run-display",
             "stop",
             &display.to_string(),
@@ -110,6 +109,6 @@ mod tests {
             container_args(2),
             ["--label", "agent-run.display=2", "-e", "DISPLAY=:2"]
         );
-        assert_eq!(browser_url(2), "http://127.0.0.1:7402/mcp");
+        assert_eq!(browser_server(), ("browser-run".to_owned(), vec![]));
     }
 }

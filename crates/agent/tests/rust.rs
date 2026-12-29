@@ -79,7 +79,7 @@ fn cargo_run_builds_offline_and_protects_host_targets() {
         ),
         (
             "agent can read but not write build results",
-            "test -d /build-state/rust/targets/debug/deps && ! touch /build-state/rust/agent-write",
+            "cd /build-state/* && test -d rust/targets/debug/deps && ! touch rust/agent-write",
         ),
         (
             "host targets are hidden through case aliases",

@@ -2,7 +2,7 @@
 //! exit status, the queue, cancelling. No Podman.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -43,20 +43,43 @@ fn stand_in(dir: &Path) -> PathBuf {
     script
 }
 
-fn start_server(dir: &Path, port: u16) -> Server {
-    let mut server = server_command(dir, port, "http://mirror:8080", 1);
+fn start_server(dir: &Path) -> Server {
+    let mut server = server_command(dir, "http://mirror:8080", 1);
     server.env("AGENT_RUN_BUILD_COMMAND", stand_in(dir));
     Server::start(server)
 }
 
+/// The session token the clients send; registered for the scratch project.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
 /// The server without a stand-in: it installs the wrapper's distribution, then runs `gradlew`.
-fn server_command(dir: &Path, port: u16, mirror: &str, max: usize) -> Command {
+/// The scratch project and a session with display `:7` are registered first, as the launcher
+/// does through `podman exec`.
+fn server_command(dir: &Path, mirror: &str, max: usize) -> Command {
+    let registry = dir.join("registry");
+    let register = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_gradle-run-server"))
+            .args(args)
+            .env("AGENT_RUN_REGISTRY", &registry)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    register(&[
+        "project",
+        "add",
+        "test-1",
+        &path("checkout"),
+        &path("state"),
+        &path("home"),
+    ]);
+    register(&["session", "add", TOKEN, "test-1", ":7"]);
     let mut server = Command::new(env!("CARGO_BIN_EXE_gradle-run-server"));
     server
-        .env("AGENT_RUN_BUILD_PORT", port.to_string())
-        .env("AGENT_RUN_WORKSPACE", dir.join("checkout"))
+        .env("AGENT_RUN_BUILD_SOCKET", dir.join("build.sock"))
+        .env("AGENT_RUN_REGISTRY", &registry)
         .env("GRADLE_USER_HOME", dir.join("gradle"))
-        .env("AGENT_RUN_BUILD_STATE", dir.join("state"))
         .env("AGENT_RUN_MIRROR", mirror)
         .env("AGENT_RUN_JDKS", "/opt/jdk/21")
         .env("AGENT_RUN_INIT_SCRIPTS", "/etc/agent-run")
@@ -107,25 +130,27 @@ fn finishes(mut child: Child, limit: Duration) -> Option<std::process::ExitStatu
     None
 }
 
-fn client(dir: &Path, port: u16, args: &[&str]) -> Command {
-    tool_client(env!("CARGO_BIN_EXE_gradle-run"), dir, port, args)
+fn client(dir: &Path, args: &[&str]) -> Command {
+    tool_client(env!("CARGO_BIN_EXE_gradle-run"), dir, args)
 }
 
-fn cargo_client(dir: &Path, port: u16, args: &[&str]) -> Command {
-    tool_client(env!("CARGO_BIN_EXE_cargo-run"), dir, port, args)
+fn cargo_client(dir: &Path, args: &[&str]) -> Command {
+    tool_client(env!("CARGO_BIN_EXE_cargo-run"), dir, args)
 }
 
-fn kotlin_client(dir: &Path, port: u16, args: &[&str]) -> Command {
-    tool_client(env!("CARGO_BIN_EXE_kotlin-run"), dir, port, args)
+fn kotlin_client(dir: &Path, args: &[&str]) -> Command {
+    tool_client(env!("CARGO_BIN_EXE_kotlin-run"), dir, args)
 }
 
-fn tool_client(binary: &str, dir: &Path, port: u16, args: &[&str]) -> Command {
+/// The display comes from the session, not from the client's environment.
+fn tool_client(binary: &str, dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(binary);
     command
         .args(args)
         .current_dir(dir.join("checkout/app"))
-        .env("AGENT_RUN_BUILD_PORT", port.to_string())
-        .env("DISPLAY", ":7");
+        .env("AGENT_RUN_BUILD_SOCKET", dir.join("build.sock"))
+        .env("AGENT_RUN_BUILD_TOKEN", TOKEN)
+        .env("DISPLAY", ":99");
     command
 }
 
@@ -150,11 +175,9 @@ fn kotlin_client_runs_the_project_wrapper_with_isolated_state_and_exact_argument
     fs::write(root.join("project.yaml"), "modules: [app]\n").unwrap();
     fs::write(root.join("kotlin"), "#!/bin/sh\nkotlin_cli_version=0.14.0\n[ \"${JAVA_HOME-}\" = /opt/jdk/21 ] || exit 91\n[ \"${KOTLIN_CLI_JAVA_HOME-}\" = /opt/jdk/25 ] || exit 92\n[ -z \"${JAVA_TOOL_OPTIONS+x}\" ] || exit 93\n[ \"$KOTLIN_TOOLCHAIN_FUS_ENABLED\" = false ] || exit 94\nif read -r unused; then exit 95; fi\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'cwd=%s\\nbuild=%s\\ncache=%s\\ndisplay=%s\\n' \"$PWD\" \"$KOTLIN_TOOLCHAIN_BUILD_DIR\" \"$KOTLIN_SHARED_CACHE_DIR\" \"$DISPLAY\"\nexit 7\n").unwrap();
     fs::set_permissions(root.join("kotlin"), fs::Permissions::from_mode(0o755)).unwrap();
-    let port = 23300 + (std::process::id() % 1000) as u16;
-    let _server = Server::start(server_command(&dir, port, "http://mirror:8080", 1));
+    let _server = Server::start(server_command(&dir, "http://mirror:8080", 1));
     let output = kotlin_client(
         &dir,
-        port,
         &[
             "do",
             "customCommand",
@@ -179,7 +202,7 @@ fn kotlin_client_runs_the_project_wrapper_with_isolated_state_and_exact_argument
         )
     );
     fs::remove_file(root.join("kotlin")).unwrap();
-    let missing = kotlin_client(&dir, port, &["build"]).output().unwrap();
+    let missing = kotlin_client(&dir, &["build"]).output().unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("kotlin-run:"));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no executable kotlin"));
@@ -192,9 +215,8 @@ fn cancelling_kotlin_releases_the_shared_queue_for_cargo() {
     let root = dir.join("checkout");
     fs::write(root.join("module.yaml"), "product: jvm/app\n").unwrap();
     fs::copy(stand_in(&dir), root.join("kotlin")).unwrap();
-    let port = 24300 + (std::process::id() % 1000) as u16;
-    let _server = start_server(&dir, port);
-    let mut kotlin = kotlin_client(&dir, port, &["slow", "30"])
+    let _server = start_server(&dir);
+    let mut kotlin = kotlin_client(&dir, &["slow", "30"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -204,7 +226,7 @@ fn cancelling_kotlin_releases_the_shared_queue_for_cargo() {
         sleep(Duration::from_millis(50));
     }
     let pids = markers(&dir);
-    let mut next = cargo_client(&dir, port, &["fast"])
+    let mut next = cargo_client(&dir, &["fast"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -236,11 +258,10 @@ fn cargo_preserves_arguments_cwd_environment_and_status_without_a_gradle_wrapper
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let port = 20300 + (std::process::id() % 1000) as u16;
-    let mut server = server_command(&dir, port, "http://mirror:8080", 1);
+    let mut server = server_command(&dir, "http://mirror:8080", 1);
     server.env("AGENT_RUN_BUILD_COMMAND", script);
     let _server = Server::start(server);
-    let output = cargo_client(&dir, port, &["+1.99.1", "test", "--", "a b", "", "λ%\\t"])
+    let output = cargo_client(&dir, &["+1.99.1", "test", "--", "a b", "", "λ%\\t"])
         .output()
         .unwrap();
     let expected = format!(
@@ -253,9 +274,9 @@ fn cargo_preserves_arguments_cwd_environment_and_status_without_a_gradle_wrapper
     assert!(String::from_utf8_lossy(&output.stderr).contains("display: :7"));
     assert_eq!(output.status.code(), Some(7));
 
-    let output = client(&dir, port, &["test"]).output().unwrap();
+    let output = client(&dir, &["test"]).output().unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("gradle-run: no gradlew"));
-    let mut outside = cargo_client(&dir, port, &["test"]);
+    let mut outside = cargo_client(&dir, &["test"]);
     outside.current_dir(&dir);
     let output = outside.output().unwrap();
     assert!(String::from_utf8_lossy(&output.stderr).contains("cargo-run:"));
@@ -266,9 +287,8 @@ fn cargo_preserves_arguments_cwd_environment_and_status_without_a_gradle_wrapper
 #[test]
 fn cargo_and_gradle_share_the_queue_and_cargo_cancellation_frees_it() {
     let dir = scratch("mixed");
-    let port = 21300 + (std::process::id() % 1000) as u16;
-    let _server = start_server(&dir, port);
-    let mut cargo = cargo_client(&dir, port, &["slow", "30"])
+    let _server = start_server(&dir);
+    let mut cargo = cargo_client(&dir, &["slow", "30"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -283,7 +303,7 @@ fn cargo_and_gradle_share_the_queue_and_cargo_cancellation_frees_it() {
         1,
         "Cargo must be running before Gradle is queued"
     );
-    let mut gradle = client(&dir, port, &["fast"])
+    let mut gradle = client(&dir, &["fast"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -307,11 +327,10 @@ fn cargo_and_gradle_share_the_queue_and_cargo_cancellation_frees_it() {
 #[test]
 fn runs_streams_queues_and_cancels() {
     let dir = scratch("local");
-    let port = 17300 + (std::process::id() % 1000) as u16;
-    let _server = start_server(&dir, port);
+    let _server = start_server(&dir);
 
     // Output, DISPLAY and the exit status come back.
-    let output = client(&dir, port, &[":app:test", "--tests", "a b"])
+    let output = client(&dir, &[":app:test", "--tests", "a b"])
         .output()
         .unwrap();
     assert_eq!(
@@ -326,26 +345,26 @@ fn runs_streams_queues_and_cancels() {
 
     // A second build waits for the first and says so.
     let started = Instant::now();
-    let first = client(&dir, port, &["slow", "2"])
+    let first = client(&dir, &["slow", "2"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     sleep(Duration::from_millis(300));
-    let second = client(&dir, port, &["fast"]).output().unwrap();
+    let second = client(&dir, &["fast"]).output().unwrap();
     assert!(
         started.elapsed() >= Duration::from_secs(2),
         "the second build didn't wait"
     );
     assert!(
         String::from_utf8_lossy(&second.stderr)
-            .contains("waiting: 1 build(s) of this project running"),
+            .contains("waiting: 1 build(s) running in this build container"),
         "{second:?}"
     );
     let _ = first.wait_with_output();
 
     // Killing the client (Ctrl+C) stops its build.
-    let mut slow = client(&dir, port, &["slow", "30"])
+    let mut slow = client(&dir, &["slow", "30"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -365,7 +384,7 @@ fn runs_streams_queues_and_cancels() {
     );
 
     // Folders outside the checkout are refused.
-    let mut outside = client(&dir, port, &["x"]);
+    let mut outside = client(&dir, &["x"]);
     outside.current_dir(&dir);
     let refused = outside.output().unwrap();
     assert!(
@@ -374,21 +393,35 @@ fn runs_streams_queues_and_cancels() {
     );
 
     // Without a server, the client says what's missing.
-    let mut none = client(&dir, port + 1, &[]).output().unwrap().stderr;
+    let mut none = client(&dir, &[])
+        .env("AGENT_RUN_BUILD_SOCKET", dir.join("missing.sock"))
+        .output()
+        .unwrap()
+        .stderr;
     let mut text = String::new();
     none.as_slice().read_to_string(&mut text).unwrap();
     none.clear();
-    assert!(text.contains("doesn't answer on 127.0.0.1"), "{text}");
+    assert!(text.contains("doesn't answer on"), "{text}");
+
+    // A token the build container doesn't know builds nothing.
+    let stranger = client(&dir, &["x"])
+        .env("AGENT_RUN_BUILD_TOKEN", "f".repeat(32))
+        .output()
+        .unwrap();
+    assert_ne!(stranger.status.code(), Some(3), "{stranger:?}");
+    assert!(
+        String::from_utf8_lossy(&stranger.stderr).contains("isn't registered"),
+        "{stranger:?}"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_cancelled_build_takes_what_it_started_along_and_frees_its_slot() {
     let dir = scratch("pipes");
-    let port = 18300 + (std::process::id() % 1000) as u16;
-    let _server = start_server(&dir, port);
+    let _server = start_server(&dir);
     // The build starts a process that keeps its output open, then waits.
-    let mut build = client(&dir, port, &["pipes"])
+    let mut build = client(&dir, &["pipes"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -401,7 +434,7 @@ fn a_cancelled_build_takes_what_it_started_along_and_frees_its_slot() {
     build.kill().unwrap();
     let _ = build.wait();
     // The next build gets the slot.
-    let next = client(&dir, port, &["fast"])
+    let next = client(&dir, &["fast"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -466,7 +499,6 @@ fn mirror(
 #[test]
 fn a_cancelled_install_launches_nothing_and_a_retry_installs() {
     let dir = scratch("install");
-    let port = 19300 + (std::process::id() % 1000) as u16;
     // The checkout's wrapper: a distribution from the official URL, and a gradlew that records
     // each launch.
     let checkout = dir.join("checkout");
@@ -512,16 +544,16 @@ fn a_cancelled_install_launches_nothing_and_a_retry_installs() {
     ];
     let stalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let url = mirror(files, stalled.clone());
-    let _server = Server::start(server_command(&dir, port, &url, 2));
+    let _server = Server::start(server_command(&dir, &url, 2));
 
     // One build downloads (stalled), another waits for the installer; both are cancelled.
-    let mut first = client(&dir, port, &["x"])
+    let mut first = client(&dir, &["x"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     sleep(Duration::from_millis(500));
-    let mut second = client(&dir, port, &["x"])
+    let mut second = client(&dir, &["x"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -549,7 +581,7 @@ fn a_cancelled_install_launches_nothing_and_a_retry_installs() {
     stalled.store(false, std::sync::atomic::Ordering::SeqCst);
 
     // A retry installs and launches once; the cancelled ones never launch.
-    let retry = client(&dir, port, &["x"])
+    let retry = client(&dir, &["x"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -563,5 +595,124 @@ fn a_cancelled_install_launches_nothing_and_a_retry_installs() {
         "the retry; launched: {launched:?}"
     );
     assert_eq!(launched.lines().count(), 1, "launches: {launched:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Runs `browser-run` or `display-run` with `input` on standard input.
+fn bridge(dir: &Path, binary: &str, token: &str, input: &str) -> std::process::Output {
+    let mut child = Command::new(binary)
+        .env("AGENT_RUN_BUILD_SOCKET", dir.join("build.sock"))
+        .env("AGENT_RUN_BUILD_TOKEN", token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Closing standard input ends the stream, as an agent that's done does.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(child.wait_with_output().unwrap()));
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the bridge ends once its input does")
+}
+
+#[test]
+fn bridges_reach_only_their_sessions_display_and_browser() {
+    let dir = scratch("bridge");
+    fs::create_dir_all(dir.join("x")).unwrap();
+    // A stand-in X server for display :7: answers what it gets, in capitals.
+    let x = std::os::unix::net::UnixListener::bind(dir.join("x/X7")).unwrap();
+    std::thread::spawn(move || {
+        for stream in x.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 64];
+                while let Ok(n @ 1..) = (&stream).read(&mut buffer) {
+                    let _ = (&stream).write_all(&buffer[..n].to_ascii_uppercase());
+                }
+            });
+        }
+    });
+    // A stand-in browser: says where it is, leaves a process holding its output open (as
+    // Chromium's do), then answers what it gets.
+    let browser = dir.join("browser.sh");
+    fs::write(
+        &browser,
+        "#!/bin/sh\necho \"browser on $DISPLAY saving to $1\"\nsleep 60 &\nexec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(&browser, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut server = server_command(&dir, "http://mirror:8080", 1);
+    server
+        .env("AGENT_RUN_X_SOCKETS", dir.join("x"))
+        .env("AGENT_RUN_BROWSER", &browser);
+    let _server = Server::start(server);
+    let (display_run, browser_run) = (
+        env!("CARGO_BIN_EXE_display-run"),
+        env!("CARGO_BIN_EXE_browser-run"),
+    );
+
+    let x = bridge(&dir, display_run, TOKEN, "hello x");
+    assert_eq!(String::from_utf8_lossy(&x.stdout), "HELLO X", "{x:?}");
+    assert!(x.status.success(), "{x:?}");
+
+    let page = bridge(&dir, browser_run, TOKEN, "{\"jsonrpc\":\"2.0\"}\n");
+    assert_eq!(
+        String::from_utf8_lossy(&page.stdout),
+        format!(
+            "browser on :7 saving to {}/state/screenshots/display-7\n{{\"jsonrpc\":\"2.0\"}}\n",
+            dir.display()
+        ),
+        "{page:?}"
+    );
+
+    // Another token reaches nothing, and a session without a display has no display.
+    for binary in [display_run, browser_run] {
+        let refused = bridge(&dir, binary, &"f".repeat(32), "x");
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("isn't registered"),
+            "{refused:?}"
+        );
+    }
+    let other = "1".repeat(32);
+    let added = Command::new(env!("CARGO_BIN_EXE_gradle-run-server"))
+        .args(["session", "add", &other, "test-1"])
+        .env("AGENT_RUN_REGISTRY", dir.join("registry"))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let none = bridge(&dir, display_run, &other, "x");
+    assert!(
+        String::from_utf8_lossy(&none.stderr).contains("no display"),
+        "{none:?}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_bridge_to_an_older_build_server_says_what_it_answered() {
+    let dir = scratch("old-server");
+    // A server from before bridges: it answers a bridge's greeting as a bad build request.
+    let old = std::os::unix::net::UnixListener::bind(dir.join("build.sock")).unwrap();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = old.accept() {
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line);
+            let text = "build server: bad request: unsupported build request: \"browser-run 1\"\n";
+            let _ = (&stream).write_all(format!("err {}\n{text}exit 1\n", text.len()).as_bytes());
+        }
+    });
+    let output = bridge(&dir, env!("CARGO_BIN_EXE_browser-run"), TOKEN, "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr.contains("unsupported build request") && stderr.contains("older than this client"),
+        "{stderr}"
+    );
     let _ = fs::remove_dir_all(dir);
 }

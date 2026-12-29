@@ -11,3 +11,4 @@ buildrun = { path = "../buildrun" }
 mountplan = { path = "../mountplan" }
 pod = { path = "../pod" }
 podman = { path = "../podman" }
+getrandom = "0.4.3"

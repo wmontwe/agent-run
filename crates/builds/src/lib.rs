@@ -1,31 +1,45 @@
-//! The project's build container: started with the pod
-//! behind the gate, verified against the pod's plan like an agent's container, serving
-//! build requests on the pod's `localhost` with the project's caches, SDK and build state.
+//! The machine's build container, shared by every project: started behind the gate with the
+//! mounts of each project's pod plan and verified against each of them like an agent's
+//! container, serving build requests on a socket agents' containers mount. A session's token
+//! names its project; builds get that project's checkout, build state and home, and share the
+//! Gradle home (and so its daemons) and the Android SDK.
 
-use mountplan::{Plan, verify_and_release};
+use mountplan::{Plan, check_mounts, release};
 use pod::Project;
-use podman::{Object, Podman};
+use podman::{Namespace, Object, Podman};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The build user's home, writable (see [`pod::BUILD_HOME`]).
 const HOME: &str = "/home/build";
 const GRADLE_HOME: &str = "/home/build/.gradle";
 const ANDROID_HOME: &str = "/android";
-/// The build state volume's subpath in every container of the pod.
+/// Where projects' build states are, each in a folder named by the project's ID.
 pub const BUILD_STATE: &str = "/build-state";
 /// Lets reused containers prove they still have the current build proxy credentials.
 pub const PROXY_USER_LABEL: &str = "agent-run.build-proxy-user";
+/// Each project's plan hash, on the container: which projects it serves, as planned.
+const PLAN_LABEL_PREFIX: &str = "agent-run.build-plan.";
+/// The build server's socket, in the socket volume.
+const SOCKET_DIR: &str = "/run/agent-run-build";
+/// The build server's projects and sessions: in the container, never in agents' reach.
+const REGISTRY: &str = "/tmp/agent-run-builds";
+const SERVER: &str = "/usr/local/bin/gradle-run-server";
+/// A build container's settings ([`Settings::fingerprint`]): a different value starts it anew.
+const SETTINGS_LABEL: &str = "agent-run.build-settings";
+/// When a build container started, in seconds since 1970: one older than a day starts anew.
+const STARTED_LABEL: &str = "agent-run.build-started";
 
 /// Added to every agent's global instructions: compilers run in the build container.
 pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle tasks with `gradle-run <tasks>` \
-     (e.g. `gradle-run test`), not `./gradlew`: it runs the project's Gradle wrapper in the project's build \
+     (e.g. `gradle-run test`), not `./gradlew`: it runs the project's Gradle wrapper in the build \
      container (JDKs 11, 17, 21 and 25) and streams the output back. \
      Robolectric's Android jars come through the dependency mirror too. Build results are readable under \
-     `/build-state`. This container also has no Rust toolchain. Use `cargo-run <arguments>` \
+     `/build-state/<project>` (the one folder in `/build-state`). This container also has no Rust toolchain. Use `cargo-run <arguments>` \
      (e.g. `cargo-run test`, `cargo-run fmt --all`, `cargo-run clippy --all-targets`) instead of `cargo`: \
-     Rust runs in the same build container, with caches under `/build-state/rust/cargo` and target \
-     output under `/build-state/rust/targets/<working-directory-relative-to-checkout>`. Only the \
+     Rust runs in the same build container, with caches under `/build-state/<project>/rust/cargo` and target \
+     output under `/build-state/<project>/rust/targets/<working-directory-relative-to-checkout>`. Only the \
      image's installed Rust toolchains are available; macOS-specific code still needs macOS tests. \
      For Kotlin Toolchain projects (project.yaml/module.yaml and a kotlin wrapper), use \
      `kotlin-run <arguments>` (e.g. `kotlin-run build`, `kotlin-run test`, \
@@ -40,9 +54,9 @@ pub const INSTRUCTIONS: &str = "This container has no JDK or Gradle. Run Gradle 
      `repositories: - url: mavenLocal` and `publish: true`) doesn't resolve, publish that module \
      here first with `kotlin-run publish mavenLocal -m <module>` (`gradle-run publishToMavenLocal` \
      for Gradle); the build container's Maven local repository is kept between builds. Caches are under \
-     `/build-state/kotlin-toolchain/{bootstrap,shared}`; results are in the project's own `build` folder \
+     `/build-state/<project>/kotlin-toolchain/{bootstrap,shared}`; results are in the project's own `build` folder \
      (container storage, not the host's), or under \
-     `/build-state/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build` for a project \
+     `/build-state/<project>/kotlin-toolchain/projects/<wrapper-root-relative-to-checkout>/build` for a project \
      added after the pod started. \
      Report actual download errors (a missing mirror remote is named in the output); hosts \
      go in the host-side policy. Do not run on the host as a workaround. Builds are noninteractive. \
@@ -101,7 +115,7 @@ fn robolectric(settings: &Settings) -> String {
         .unwrap_or_default()
 }
 
-/// What the build container gets from the policy and the checkout.
+/// What the build containers get from the policy, beside their projects.
 pub struct Settings<'a> {
     pub image: &'a str,
     /// Authenticated build identity: user label and proxy URL, never supplied to agents.
@@ -109,6 +123,8 @@ pub struct Settings<'a> {
     pub memory: u64,
     pub cpus: f64,
     pub max_concurrent: u32,
+    /// How many build containers may run (`builds.containers`); never more do.
+    pub containers: u32,
     /// `id=url` for each mirror remote, for the mirror init script.
     pub mirror_remotes: Vec<String>,
     pub mirror_url: &'a str,
@@ -116,104 +132,458 @@ pub struct Settings<'a> {
     pub mirror_ca: &'a Path,
     /// Kotlin Toolchain's JDK list on the mirror ([`mirror::jdk_list_url`]), if it serves one.
     pub jdk_list: Option<String>,
-    /// `sdk.dir` from `local.properties`, checked.
-    pub sdk_dir: Option<&'a Path>,
     /// The host's SDK, for its licenses.
     pub host_sdk: Option<PathBuf>,
     /// Records which of the host's licenses the SDK volume has.
     pub licenses_copied: &'a Path,
-    /// Read-only mounts that make links in the checkout resolve (engram's).
-    pub link_mounts: Vec<String>,
 }
 
-/// Agents read the build state, read-only.
-pub fn agent_mount(project: &Project) -> Vec<String> {
+impl Settings<'_> {
+    /// What a running container must have started with to be reused as it is: its image is
+    /// checked apart. A different value starts it again, between builds.
+    fn fingerprint(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (
+            self.memory,
+            self.cpus.to_bits(),
+            self.max_concurrent,
+            &self.mirror_remotes,
+            self.mirror_url,
+            &self.jdk_list,
+        )
+            .hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+/// A project the build containers serve: its checkout with the pod's plan, what its builds need
+/// outside it, and the container its running sessions use, if any (their socket is mounted
+/// for their lifetime, so the project stays there).
+pub struct Member<'a> {
+    pub project: &'a Project,
+    /// The plan its pod started with; the container is verified against it.
+    pub plan: &'a Plan,
+    /// `sdk.dir` from `local.properties`, checked.
+    pub sdk_dir: Option<PathBuf>,
+    /// Read-only mounts that make links in the checkout resolve (engram's).
+    pub link_mounts: Vec<String>,
+    pub container: Option<String>,
+}
+
+/// The machine's `index`th build container (from 1); `builds.containers` of them may run.
+pub fn container(namespace: &Namespace, index: u32) -> String {
+    namespace.name(&format!("build-{index}"))
+}
+
+/// The build containers' network: internal, their only way out the egress proxy.
+pub fn network(namespace: &Namespace) -> String {
+    namespace.name("builds")
+}
+
+/// A build container's volumes, named after it: its Gradle home (its projects share daemons),
+/// the build user's home, the socket its sessions mount.
+fn volume(container: &str, kind: &str) -> String {
+    format!("{container}-{kind}")
+}
+
+/// The Android SDK every build container shares.
+pub fn android_volume(namespace: &Namespace) -> String {
+    namespace.name("build-android")
+}
+
+/// A project's build state in the build container and in its agents' containers.
+pub fn build_state(project: &Project) -> String {
+    format!("{BUILD_STATE}/{}", project.id)
+}
+
+/// A project's home in the build container: Maven local, Android's user folder, `HOME`.
+fn project_home(project: &Project) -> String {
+    format!("/build-home/{}", project.id)
+}
+
+/// The label with the project's plan hash: the container serves the project, as planned.
+fn plan_label(project: &Project) -> String {
+    format!("{PLAN_LABEL_PREFIX}{}", project.id)
+}
+
+/// What agents' containers get: the project's build state (read-only), their build
+/// container's socket (read-only; the session's token decides what it may build) and the token.
+pub fn agent_args(project: &Project, container: &str, token: &str) -> Vec<String> {
     vec![
         "--mount".into(),
         format!(
-            "type=volume,src={},dst={BUILD_STATE},subpath={},ro,relabel=shared",
+            "type=volume,src={},dst={},subpath={},ro,relabel=shared",
             project.state_volume(),
+            build_state(project),
             pod::BUILD_STATE
         ),
+        "-v".into(),
+        format!("{}:{SOCKET_DIR}:ro,z", volume(container, "socket")),
+        "-e".into(),
+        format!("AGENT_RUN_BUILD_TOKEN={token}"),
     ]
 }
 
-/// Starts the project's build container unless it runs, and gives the SDK volume the host's
-/// current licenses either way.
+/// A new session token: 32 random bytes, in hex.
+pub fn token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("session token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Creates the build containers' network unless it exists; the services join it.
+pub fn ensure_network(podman: &Podman, namespace: &Namespace) -> Result<(), String> {
+    let err = |e: podman::PodmanError| e.to_string();
+    if !podman
+        .exists(Object::Network, &network(namespace))
+        .map_err(err)?
+    {
+        podman
+            .run(&[
+                "network",
+                "create",
+                "--internal",
+                "--label",
+                &namespace.label(),
+                &network(namespace),
+            ])
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// What [`ensure`] did, and in which container.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub container: String,
+    /// It was started anew: the sessions of its projects must register again, and their
+    /// displays start again.
+    pub created: bool,
+}
+
+/// A build container older than this is started again once no build runs in it: a clean cold
+/// start ([`buildrun::cold`]), so nothing a build left in shared caches lasts.
+const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Makes a build container serve `joining`: the one its running sessions use; else one that
+/// serves it already; else one that doesn't run, while fewer than `builds.containers` do;
+/// else the one serving the fewest projects, once no build runs in it. A container that
+/// mounts the project's plan is reused as it is, unless its image or settings changed or it's
+/// older than a day and no build runs: then, as when it lacks the project, it starts anew with
+/// every project whose sessions use it, verified against each one's plan before its server
+/// starts. With `fresh`, it starts anew in any case, between builds (`agent restart --builds`).
+/// Gives the SDK volume the host's current licenses either way.
 pub fn ensure(
     podman: &Podman,
-    project: &Project,
-    plan: &Plan,
+    joining: &Member,
+    others: &[Member],
     settings: &Settings,
-) -> Result<(), String> {
-    let name = project.build_container();
+    fresh: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<Ready, String> {
+    let namespace = &joining.project.namespace;
     let err = |e: podman::PodmanError| e.to_string();
-    let mut running = false;
-    if podman.exists(Object::Container, &name).map_err(err)? {
-        running = podman
-            .run(&[
-                "container",
-                "inspect",
-                "--format",
-                "{{.State.Running}}",
-                &name,
-            ])
-            .map_err(err)?
-            .trim()
-            == "true";
-        if !running {
+    let name = choose(podman, joining, settings)?;
+    for volume in [
+        volume(&name, "gradle"),
+        volume(&name, "home"),
+        volume(&name, "socket"),
+        android_volume(namespace),
+    ] {
+        if !podman.exists(Object::Volume, &volume).map_err(err)? {
             podman
-                .run(&["rm", "--force", "--time", "0", &name])
+                .run(&["volume", "create", "--label", &namespace.label(), &volume])
                 .map_err(err)?;
         }
     }
-    project
-        .volume(podman, &project.gradle_volume())
-        .map_err(|e| e.to_string())?;
-    project
-        .volume(podman, &project.android_volume())
-        .map_err(|e| e.to_string())?;
-    sync_licenses(podman, project, settings)?;
-    if running {
-        if let Some((user, _)) = settings.proxy {
-            let labels = podman.labels(Object::Container, &name).map_err(err)?;
-            if labels.get(PROXY_USER_LABEL).map(String::as_str) != Some(user) {
-                return Err("the build container uses older proxy credentials; run `agent restart` in this project".into());
-            }
+    sync_licenses(podman, &android_volume(namespace), settings)?;
+    if running(podman, &name)? {
+        let labels = podman.labels(Object::Container, &name).map_err(err)?;
+        let serves = labels.get(&plan_label(joining.project)) == Some(&joining.plan.hash());
+        let stale = fresh
+            || settings.proxy.is_some_and(|(user, _)| {
+                labels.get(PROXY_USER_LABEL).map(String::as_str) != Some(user)
+            })
+            || labels.get(SETTINGS_LABEL) != Some(&settings.fingerprint())
+            || podman.image_differs(&name, settings.image).map_err(err)?
+            || labels
+                .get(STARTED_LABEL)
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_none_or(|started| now().saturating_sub(started) > MAX_AGE.as_secs());
+        // Started anew only between builds; if it serves the project, nobody waits for that.
+        if serves && (!stale || (!fresh && !idle(podman, &name)?)) {
+            add_project(podman, &name, joining)?;
+            return Ok(Ready {
+                container: name,
+                created: false,
+            });
         }
-        // Replacing it would stop the project's other sessions' builds and displays.
-        if podman.image_differs(&name, settings.image).map_err(err)? {
-            eprintln!(
-                "agent-run: note: the build container runs an older build image; `agent restart` in the project uses the new one"
-            );
-        }
-        return Ok(());
+        let why = if serves {
+            "start again".to_owned()
+        } else {
+            format!("start again with {}", joining.project.checkout.display())
+        };
+        wait_idle(podman, &name, &why, &cancelled)?;
     }
+    if podman.exists(Object::Container, &name).map_err(err)? {
+        podman
+            .run(&["rm", "--force", "--time", "5", &name])
+            .map_err(err)?;
+    }
+    // Its projects: the joining one and every one whose sessions use it.
+    let mut members: Vec<&Member> = others
+        .iter()
+        .filter(|m| m.project.id != joining.project.id && m.container.as_deref() == Some(&name))
+        .collect();
+    members.push(joining);
+    check_disjoint(&members)?;
     podman
-        .run(&run_args(project, plan, settings))
+        .run(&run_args(&name, &members, settings))
         .map_err(err)?;
-    verify_and_release(podman, &name, plan).map_err(|e| {
-        let _ = podman.run(&["rm", "--force", "--time", "0", &name]);
-        format!("build container: {e}")
-    })
+    let started = members
+        .iter()
+        .try_for_each(|m| check_mounts(podman, &name, m.plan))
+        .and_then(|()| release(podman, &name))
+        .and_then(|()| {
+            members
+                .iter()
+                .try_for_each(|m| add_project(podman, &name, m))
+        });
+    started
+        .map(|()| Ready {
+            container: name.clone(),
+            created: true,
+        })
+        .map_err(|e| {
+            let _ = podman.run(&["rm", "--force", "--time", "0", &name]);
+            format!("build container: {e}")
+        })
 }
 
-fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> {
-    let checkout = project.checkout.display().to_string();
+/// Which build container serves `joining` (see [`ensure`]).
+fn choose(podman: &Podman, joining: &Member, settings: &Settings) -> Result<String, String> {
+    if let Some(name) = &joining.container {
+        return Ok(name.clone());
+    }
+    let namespace = &joining.project.namespace;
+    let err = |e: podman::PodmanError| e.to_string();
+    let mut fewest: Option<(usize, String)> = None;
+    let mut free = None;
+    for index in 1..=settings.containers.max(1) {
+        let name = container(namespace, index);
+        if !running(podman, &name)? {
+            free = free.or(Some(name));
+            continue;
+        }
+        let labels = podman.labels(Object::Container, &name).map_err(err)?;
+        if labels.contains_key(&plan_label(joining.project)) {
+            return Ok(name);
+        }
+        let projects = labels
+            .keys()
+            .filter(|k| k.starts_with(PLAN_LABEL_PREFIX))
+            .count();
+        if fewest.as_ref().is_none_or(|(n, _)| projects < *n) {
+            fewest = Some((projects, name));
+        }
+    }
+    Ok(free
+        .or(fewest.map(|(_, name)| name))
+        .unwrap_or_else(|| container(namespace, 1)))
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn running(podman: &Podman, name: &str) -> Result<bool, String> {
+    let err = |e: podman::PodmanError| e.to_string();
+    if !podman.exists(Object::Container, name).map_err(err)? {
+        return Ok(false);
+    }
+    Ok(podman
+        .run(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            name,
+        ])
+        .map_err(err)?
+        .trim()
+        == "true")
+}
+
+/// Whether no build runs in the container (`gradle-run-server idle` exits with 0).
+fn idle(podman: &Podman, name: &str) -> Result<bool, String> {
+    match podman.run(&["exec", name, SERVER, "idle"]) {
+        Ok(_) => Ok(true),
+        // Exits with 1 while a build runs; a container that stopped meanwhile is idle too.
+        Err(_) => Ok(!running(podman, name)?),
+    }
+}
+
+/// Waits until no build runs in `name`, saying once that it waits and why.
+fn wait_idle(
+    podman: &Podman,
+    name: &str,
+    why: &str,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), String> {
+    let mut told = false;
+    while !idle(podman, name)? {
+        if cancelled() {
+            return Err("stopped while waiting for the build container's builds".into());
+        }
+        if !told {
+            eprintln!(
+                "agent-run: waiting for the builds running in {name} to finish, so it can {why}"
+            );
+            told = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Ok(())
+}
+
+/// Removes a build container once no build runs in it.
+pub fn remove(podman: &Podman, name: &str, cancelled: impl Fn() -> bool) -> Result<(), String> {
+    wait_idle(podman, name, "stop", &cancelled)?;
+    podman
+        .run(&["rm", "--force", "--time", "5", name])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Checkouts mount at their host paths: one inside another would put mounts inside the outer
+/// checkout that its plan doesn't have, which its verification refuses.
+fn check_disjoint(members: &[&Member]) -> Result<(), String> {
+    for a in members {
+        for b in members {
+            if a.project.id != b.project.id && a.project.checkout.starts_with(&b.project.checkout) {
+                return Err(format!(
+                    "{} is inside {}, which the build container serves too; projects inside other projects can't share it",
+                    a.project.checkout.display(),
+                    b.project.checkout.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tells the build server about a project: its checkout, build state, home and private folders.
+fn add_project(podman: &Podman, container: &str, member: &Member) -> Result<(), String> {
+    let project = member.project;
+    let mut args = vec![
+        "exec".to_owned(),
+        container.to_owned(),
+        SERVER.into(),
+        "project".into(),
+        "add".into(),
+        project.id.clone(),
+        project.checkout.display().to_string(),
+        build_state(project),
+        project_home(project),
+    ];
+    args.extend(private_folders(member.plan));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    podman
+        .run(&args)
+        .map(|_| ())
+        .map_err(|e| format!("registering {} with {container}: {e}", project.id))
+}
+
+/// Lets a session's token build its project, with its display.
+pub fn add_session(
+    podman: &Podman,
+    container: &str,
+    project: &Project,
+    token: &str,
+    display: u32,
+) -> Result<(), String> {
+    podman
+        .run(&[
+            "exec",
+            container,
+            SERVER,
+            "session",
+            "add",
+            token,
+            &project.id,
+            &format!(":{display}"),
+        ])
+        .map(|_| ())
+        .map_err(|e| format!("registering the session with {container}: {e}"))
+}
+
+/// The session's token builds nothing anymore.
+pub fn remove_session(podman: &Podman, container: &str, token: &str) -> Result<(), String> {
+    podman
+        .run(&["exec", container, SERVER, "session", "remove", token])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The namespace's build containers, running or not: what `agent restart --builds` restarts.
+pub fn containers(podman: &Podman, namespace: &Namespace) -> Result<Vec<String>, String> {
+    let listing = podman
+        .run(&[
+            "ps",
+            "--all",
+            "--filter",
+            &format!("label={}", namespace.label()),
+            "--filter",
+            &format!("label={SETTINGS_LABEL}"),
+            "--format",
+            "{{.Names}}",
+        ])
+        .map_err(|e| e.to_string())?;
+    Ok(listing
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+fn run_args(name: &str, members: &[&Member], settings: &Settings) -> Vec<String> {
+    let namespace = &members[0].project.namespace;
     let mut args: Vec<String> = [
         "run",
         "-d",
         "--rm",
-        "--pod",
-        &project.pod(),
         "--name",
-        &project.build_container(),
+        name,
+        "--network",
+        &network(namespace),
+        // The pods' user mapping: the socket and what builds write belong to agents' user.
+        "--userns",
+        "keep-id:uid=1000,gid=1000",
+        // An init as PID 1 reaps what sessions' displays and builds leave behind; the build
+        // server, as PID 1, only waits for its own children.
+        "--init",
     ]
     .map(String::from)
     .into();
-    args.extend(["--label".into(), project.namespace.label()]);
+    args.extend(["--label".into(), namespace.label()]);
+    args.extend([
+        "--label".into(),
+        format!("{SETTINGS_LABEL}={}", settings.fingerprint()),
+        "--label".into(),
+        format!("{STARTED_LABEL}={}", now()),
+    ]);
     if let Some((user, _)) = settings.proxy {
         args.extend(["--label".into(), format!("{PROXY_USER_LABEL}={user}")]);
+    }
+    for member in members {
+        args.extend([
+            "--label".into(),
+            format!("{}={}", plan_label(member.project), member.plan.hash()),
+        ]);
     }
     let proxy = settings
         .proxy
@@ -236,33 +606,21 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
         settings.memory.to_string(),
         "--cpus".into(),
         settings.cpus.to_string(),
-        "--workdir".into(),
-        checkout.clone(),
     ]);
     // A writable home, before the Gradle home that's mounted inside it.
+    args.extend(["-v".into(), format!("{}:{HOME}:z", volume(name, "home"))]);
     args.extend([
-        "--mount".into(),
-        format!(
-            "type=volume,src={},dst={HOME},subpath={},relabel=shared",
-            project.state_volume(),
-            pod::BUILD_HOME
-        ),
+        "-v".into(),
+        format!("{}:{GRADLE_HOME}:z", volume(name, "gradle")),
     ]);
     args.extend([
         "-v".into(),
-        format!("{}:{GRADLE_HOME}:z", project.gradle_volume()),
+        format!("{}:{ANDROID_HOME}:z", android_volume(namespace)),
     ]);
     args.extend([
         "-v".into(),
-        format!("{}:{ANDROID_HOME}:z", project.android_volume()),
+        format!("{}:{SOCKET_DIR}:z", volume(name, "socket")),
     ]);
-    if let Some(sdk_dir) = settings.sdk_dir {
-        // local.properties' sdk.dir wins over ANDROID_HOME: the SDK is there too.
-        args.extend([
-            "-v".into(),
-            format!("{}:{}:z", project.android_volume(), sdk_dir.display()),
-        ]);
-    }
     args.extend([
         "-v".into(),
         format!(
@@ -271,21 +629,49 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
             buildrun::trust::CA
         ),
     ]);
-    args.extend([
-        "--mount".into(),
-        format!(
-            "type=volume,src={},dst={BUILD_STATE},subpath={},relabel=shared",
-            project.state_volume(),
-            pod::BUILD_STATE
-        ),
-    ]);
-    args.extend(settings.link_mounts.iter().cloned());
+    // Several projects may name the same SDK or link target: each is mounted once.
+    let mut shared: Vec<String> = Vec::new();
+    for member in members {
+        let project = member.project;
+        for (subpath, target) in [
+            (pod::BUILD_STATE, build_state(project)),
+            (pod::BUILD_HOME, project_home(project)),
+        ] {
+            args.extend([
+                "--mount".into(),
+                format!(
+                    "type=volume,src={},dst={target},subpath={subpath},relabel=shared",
+                    project.state_volume()
+                ),
+            ]);
+        }
+        if let Some(sdk_dir) = &member.sdk_dir {
+            // local.properties' sdk.dir wins over ANDROID_HOME: the SDK is there too.
+            let mount = format!("{}:{}:z", android_volume(namespace), sdk_dir.display());
+            if !shared.contains(&mount) {
+                args.extend(["-v".into(), mount.clone()]);
+                shared.push(mount);
+            }
+        }
+        for pair in member.link_mounts.chunks(2) {
+            if !shared.contains(&pair.join(" ")) {
+                args.extend(pair.iter().cloned());
+                shared.push(pair.join(" "));
+            }
+        }
+        args.extend(member.plan.podman_args());
+    }
     for (key, value) in [
         ("HOME", HOME.to_owned()),
         ("GRADLE_USER_HOME", GRADLE_HOME.to_owned()),
         ("ANDROID_HOME", ANDROID_HOME.to_owned()),
-        ("AGENT_RUN_WORKSPACE", checkout),
-        ("AGENT_RUN_BUILD_STATE", BUILD_STATE.to_owned()),
+        (
+            "AGENT_RUN_BUILD_SOCKET",
+            buildrun::DEFAULT_SOCKET.to_owned(),
+        ),
+        ("AGENT_RUN_REGISTRY", REGISTRY.to_owned()),
+        // A clean cold start before the server serves (see buildrun::cold).
+        ("AGENT_RUN_COLD_START", "1".to_owned()),
         ("AGENT_RUN_MIRROR", settings.mirror_url.to_owned()),
         (
             "AGENT_RUN_MIRROR_REMOTES",
@@ -296,7 +682,6 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
             settings.max_concurrent.to_string(),
         ),
         ("AGENT_RUN_MIRROR_CA", buildrun::trust::CA.to_owned()),
-        ("AGENT_RUN_PRIVATE", private_folders(plan)),
         (
             "AGENT_RUN_JDK_LIST",
             settings.jdk_list.clone().unwrap_or_default(),
@@ -321,37 +706,30 @@ fn run_args(project: &Project, plan: &Plan, settings: &Settings) -> Vec<String> 
     ] {
         args.extend(["-e".into(), format!("{key}={value}")]);
     }
-    args.extend(plan.podman_args());
     args.extend([
         settings.image.to_owned(),
         "run".into(),
         "--".into(),
-        "/usr/local/bin/gradle-run-server".into(),
+        SERVER.into(),
     ]);
     args
 }
 
 /// The plan's private folders, relative, for the build server: a Kotlin Toolchain project's
 /// `build` among them keeps its output.
-fn private_folders(plan: &Plan) -> String {
+fn private_folders(plan: &Plan) -> Vec<String> {
     plan.mounts
         .iter()
         .filter(|m| matches!(m.kind, mountplan::Kind::Private { .. }))
-        .map(|m| m.relative.as_str())
-        .collect::<Vec<_>>()
-        .join(",")
+        .map(|m| m.relative.clone())
+        .collect()
 }
 
-/// The new SDK volume gets the host SDK's licenses, without which the Android Gradle Plugin
-/// installs nothing.
 /// Copies the host's SDK licenses into the SDK volume when they changed since the last copy
 /// (or it failed): accepting a license on the Mac reaches builds on the next start. Licenses
 /// are only added or updated, never removed; the host's stay as they are.
-pub fn sync_licenses(
-    podman: &Podman,
-    project: &Project,
-    settings: &Settings,
-) -> Result<(), String> {
+/// Without them the Android Gradle Plugin installs nothing.
+pub fn sync_licenses(podman: &Podman, volume: &str, settings: &Settings) -> Result<(), String> {
     let Some(licenses) = settings
         .host_sdk
         .as_ref()
@@ -365,24 +743,18 @@ pub fn sync_licenses(
     };
     // The volume by name and creation, so a recreated volume gets them again.
     let created = podman
-        .run(&[
-            "volume",
-            "inspect",
-            "--format",
-            "{{.CreatedAt}}",
-            &project.android_volume(),
-        ])
+        .run(&["volume", "inspect", "--format", "{{.CreatedAt}}", volume])
         .map_err(|e| e.to_string())?;
     let current = format!(
         "{} {}\n{}",
-        project.android_volume(),
+        volume,
         created.trim(),
         licenses_digest(&licenses)?
     );
     if fs::read_to_string(settings.licenses_copied).ok().as_deref() == Some(current.as_str()) {
         return Ok(());
     }
-    // As the pod's user, the volume's first user, so it owns it.
+    // As the build container's user, the volume's first user, so it owns it.
     let target = format!("{ANDROID_HOME}/licenses");
     podman
         .run(&[
@@ -393,7 +765,7 @@ pub fn sync_licenses(
             "--userns",
             "keep-id:uid=1000,gid=1000",
             "-v",
-            &format!("{}:{ANDROID_HOME}", project.android_volume()),
+            &format!("{volume}:{ANDROID_HOME}"),
             "-v",
             &format!("{}:/licenses:ro", licenses.display()),
             "--entrypoint",
@@ -450,14 +822,13 @@ mod tests {
             memory: 1,
             cpus: 1.0,
             max_concurrent: 1,
+            containers: 1,
             mirror_remotes: remotes.iter().map(|r| r.to_string()).collect(),
             mirror_url: "https://mirror:8443",
             mirror_ca: Path::new("/ca.crt"),
             jdk_list: None,
-            sdk_dir: None,
             host_sdk: None,
             licenses_copied: Path::new("/nonexistent"),
-            link_mounts: vec![],
         };
         assert_eq!(
             robolectric(&settings(&[
@@ -513,85 +884,147 @@ mod tests {
                 ),
             ],
         };
-        assert_eq!(private_folders(&plan), "lib/build,build");
+        assert_eq!(private_folders(&plan), ["lib/build", "build"]);
     }
 
     #[test]
-    fn the_sdk_is_also_where_local_properties_says() {
-        let project = Project::new(&podman::Namespace::default(), Path::new("/Users/me/app"));
-        let plan = Plan {
+    fn one_container_serves_every_member_with_its_own_state() {
+        let ns = podman::Namespace::default();
+        let (app, lib) = (
+            Project::new(&ns, Path::new("/Users/me/app")),
+            Project::new(&ns, Path::new("/Users/me/lib")),
+        );
+        let plan = |project: &Project| Plan {
             checkout: project.checkout.clone(),
             volume: project.state_volume(),
-            mounts: vec![],
+            mounts: vec![mountplan::Mount {
+                relative: String::new(),
+                kind: mountplan::Kind::Workspace,
+                host_ino: Some(1),
+            }],
         };
+        let (app_plan, lib_plan) = (plan(&app), plan(&lib));
         let sdk = PathBuf::from("/Users/me/Library/Android/sdk");
+        let links = vec![
+            "-v".to_owned(),
+            "/engram/AGENTS.md:/engram/AGENTS.md:ro,z".to_owned(),
+        ];
+        let member = |project, plan| Member {
+            project,
+            plan,
+            sdk_dir: Some(sdk.clone()),
+            link_mounts: links.clone(),
+            container: None,
+        };
+        let members = [member(&app, &app_plan), member(&lib, &lib_plan)];
         let settings = Settings {
             image: "img",
             proxy: Some(("build-123", "http://build-123:secret@proxy:3128")),
-            memory: 1,
+            memory: 16 << 30,
             cpus: 8.0,
             max_concurrent: 1,
+            containers: 2,
             mirror_remotes: vec!["central=https://repo.maven.apache.org/maven2".into()],
             mirror_url: "https://mirror:8443",
             mirror_ca: Path::new("/state/mirror-tls/ca.crt"),
             jdk_list: Some("https://mirror:8443/agent_run".into()),
-            sdk_dir: Some(&sdk),
             host_sdk: None,
             licenses_copied: Path::new("/nonexistent"),
-            link_mounts: vec![
-                "-v".into(),
-                "/engram/AGENTS.md:/engram/AGENTS.md:ro,z".into(),
-            ],
         };
-        let argv = run_args(&project, &plan, &settings);
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair == ["-v", "/engram/AGENTS.md:/engram/AGENTS.md:ro,z"]),
-            "the checkout's links resolve in builds"
-        );
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair == ["-e", "HTTPS_PROXY=http://build-123:secret@proxy:3128"])
-        );
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair == ["--label", "agent-run.build-proxy-user=build-123"])
-        );
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair == ["-e", "AGENT_RUN_JDK_LIST=https://mirror:8443/agent_run"])
-        );
+        let name = container(&ns, 2);
+        let argv = run_args(&name, &members.iter().collect::<Vec<_>>(), &settings);
         let args = argv.join(" ");
+        let pair = |a: &str, b: &str| argv.windows(2).any(|w| w == [a, b]);
+        let count = |needle: &str| args.matches(needle).count();
+        assert!(pair("--name", &name) && pair("--network", &network(&ns)));
+        assert!(!args.contains("--pod"), "{args}");
+        assert!(pair("--userns", "keep-id:uid=1000,gid=1000"));
         assert!(
-            args.contains(&format!(
-                "-v {}:/Users/me/Library/Android/sdk:z",
-                project.android_volume()
-            )),
+            argv.iter().any(|a| a == "--init"),
+            "orphans are reaped: {args}"
+        );
+        // What decides whether it's reused: its settings and its age; a clean cold start first.
+        assert!(pair(
+            "--label",
+            &format!("agent-run.build-settings={}", settings.fingerprint())
+        ));
+        assert!(
+            argv.iter()
+                .any(|a| a.starts_with("agent-run.build-started="))
+        );
+        assert!(pair("-e", "AGENT_RUN_COLD_START=1"));
+        // Each project: its plan, labeled, and its own build state and home.
+        for project in [&app, &lib] {
+            assert_eq!(
+                count(&format!(
+                    "type=bind,src={0},dst={0}",
+                    project.checkout.display()
+                )),
+                1,
+                "{args}"
+            );
+            assert!(pair(
+                "--label",
+                &format!(
+                    "agent-run.build-plan.{}={}",
+                    project.id,
+                    plan(project).hash()
+                )
+            ));
+            assert!(args.contains(&format!(
+                "src={},dst=/build-state/{},subpath=build,",
+                project.state_volume(),
+                project.id
+            )));
+            assert!(args.contains(&format!(
+                "src={},dst=/build-home/{},subpath=home,",
+                project.state_volume(),
+                project.id
+            )));
+        }
+        // What both name is mounted once.
+        assert_eq!(count(":/Users/me/Library/Android/sdk:z"), 1, "{args}");
+        assert_eq!(
+            count("/engram/AGENTS.md:/engram/AGENTS.md:ro,z"),
+            1,
             "{args}"
         );
+        // The shared Gradle home, SDK and socket.
+        assert!(pair(
+            "-v",
+            &format!("{}:/home/build/.gradle:z", volume(&name, "gradle"))
+        ));
+        assert!(pair("-v", &format!("{}:/android:z", android_volume(&ns))));
+        assert!(pair(
+            "-v",
+            &format!("{}:/run/agent-run-build:z", volume(&name, "socket"))
+        ));
         assert!(
-            args.contains("AGENT_RUN_MIRROR_REMOTES=central=https://repo.maven.apache.org/maven2")
-        );
-        assert!(args.ends_with("img run -- /usr/local/bin/gradle-run-server"));
-        assert!(args.contains("--cpus 8 "), "{args}");
-        // A writable home, mounted before the Gradle home inside it.
-        let home = args
-            .find("dst=/home/build,subpath=home,")
-            .expect("a writable home");
-        assert!(
-            home < args.find(":/home/build/.gradle:z").unwrap(),
-            "{args}"
-        );
-        // The mirror over HTTPS: its authority mounted, every JVM and curl trusting it.
-        assert!(
-            args.contains("-v /state/mirror-tls/ca.crt:/etc/agent-run/mirror-ca.crt:ro,z"),
-            "{args}"
+            args.find(&format!("{}:/home/build:z", volume(&name, "home")))
+                .unwrap()
+                < args.find(":/home/build/.gradle:z").unwrap(),
+            "a writable home, before the Gradle home inside it: {args}"
         );
         let env = |pair: &str| argv.windows(2).any(|w| w[0] == "-e" && w[1] == pair);
+        assert!(env(
+            "AGENT_RUN_BUILD_SOCKET=/run/agent-run-build/build.sock"
+        ));
+        assert!(env("AGENT_RUN_REGISTRY=/tmp/agent-run-builds"));
+        assert!(env("HTTPS_PROXY=http://build-123:secret@proxy:3128"));
+        assert!(pair("--label", "agent-run.build-proxy-user=build-123"));
+        assert!(env("AGENT_RUN_JDK_LIST=https://mirror:8443/agent_run"));
         assert!(env("AGENT_RUN_MIRROR=https://mirror:8443"));
         assert!(env("AGENT_RUN_MIRROR_CA=/etc/agent-run/mirror-ca.crt"));
         assert!(env("CURL_CA_BUNDLE=/tmp/agent-run/ca-bundle.pem"));
         assert!(env("NODE_EXTRA_CA_CERTS=/etc/agent-run/mirror-ca.crt"));
+        assert!(
+            args.contains("AGENT_RUN_MIRROR_REMOTES=central=https://repo.maven.apache.org/maven2")
+        );
+        assert!(args.contains("--memory 17179869184 --cpus 8 "), "{args}");
+        assert!(
+            args.contains("-v /state/mirror-tls/ca.crt:/etc/agent-run/mirror-ca.crt:ro,z"),
+            "{args}"
+        );
         assert!(
             args.contains(
                 "-Drobolectric.dependency.repo.url=https://mirror:8443/central -Djavax.net.ssl"
@@ -604,5 +1037,83 @@ mod tests {
                     && a.ends_with("-Djavax.net.ssl.trustStore=/tmp/agent-run/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit")),
             "{args}"
         );
+        assert!(args.ends_with("img run -- /usr/local/bin/gradle-run-server"));
+    }
+
+    #[test]
+    fn settings_that_change_start_the_container_anew() {
+        let settings = |memory| Settings {
+            image: "img",
+            proxy: None,
+            memory,
+            cpus: 8.0,
+            max_concurrent: 1,
+            containers: 1,
+            mirror_remotes: vec![],
+            mirror_url: "https://mirror:8443",
+            mirror_ca: Path::new("/ca.crt"),
+            jdk_list: None,
+            host_sdk: None,
+            licenses_copied: Path::new("/nonexistent"),
+        };
+        assert_eq!(
+            settings(16 << 30).fingerprint(),
+            settings(16 << 30).fingerprint()
+        );
+        assert_ne!(
+            settings(16 << 30).fingerprint(),
+            settings(8 << 30).fingerprint()
+        );
+    }
+
+    #[test]
+    fn nested_checkouts_cannot_share_the_container() {
+        let ns = podman::Namespace::default();
+        let (outer, inner) = (
+            Project::new(&ns, Path::new("/Users/me/app")),
+            Project::new(&ns, Path::new("/Users/me/app/tools")),
+        );
+        let plan = |project: &Project| Plan {
+            checkout: project.checkout.clone(),
+            volume: project.state_volume(),
+            mounts: vec![],
+        };
+        let (a, b) = (plan(&outer), plan(&inner));
+        let member = |project, plan| Member {
+            project,
+            plan,
+            sdk_dir: None,
+            link_mounts: vec![],
+            container: None,
+        };
+        let (outer_m, inner_m) = (member(&outer, &a), member(&inner, &b));
+        let error = check_disjoint(&[&outer_m, &inner_m]).unwrap_err();
+        assert!(
+            error.contains("/Users/me/app/tools is inside /Users/me/app"),
+            "{error}"
+        );
+        let sibling = Project::new(&ns, Path::new("/Users/me/application"));
+        let c = plan(&sibling);
+        assert!(check_disjoint(&[&outer_m, &member(&sibling, &c)]).is_ok());
+    }
+
+    #[test]
+    fn agents_get_their_project_state_the_socket_and_the_token() {
+        let project = Project::new(&podman::Namespace::default(), Path::new("/Users/me/app"));
+        let args = agent_args(&project, "agent-run-build-2", "ab").join(" ");
+        assert!(args.contains(&format!(
+            "type=volume,src={},dst=/build-state/{},subpath=build,ro,",
+            project.state_volume(),
+            project.id
+        )));
+        assert!(
+            args.contains("-v agent-run-build-2-socket:/run/agent-run-build:ro,z"),
+            "its own build container's socket: {args}"
+        );
+        assert!(args.ends_with("-e AGENT_RUN_BUILD_TOKEN=ab"));
+        let token = token().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(buildrun::registry::valid_token(&token));
+        assert_ne!(token, super::token().unwrap());
     }
 }

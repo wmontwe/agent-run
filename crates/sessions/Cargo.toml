@@ -7,7 +7,6 @@ publish.workspace = true
 description = "An agent session's container: its mounts from the host, environment and Podman arguments."
 
 [dependencies]
-builds = { path = "../builds" }
 mountplan = { path = "../mountplan" }
 pod = { path = "../pod" }
 podman = { path = "../podman" }

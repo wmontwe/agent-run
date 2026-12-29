@@ -42,13 +42,15 @@ fn each_agent_sees_its_sessions_browser_and_keeps_its_home() {
             paths,
         )
         .expect("session starts");
-        let url = vision::browser_url(session.display);
+        // The browser is `browser-run`, the same for every session: its token picks the browser.
+        let url = "browser-run".to_owned();
         // Each CLI's own listing of its MCP servers, as the session configured them.
         let command: Vec<String> = match agent {
             Agent::Codex => {
-                let servers = [Server::Http {
+                let servers = [Server::Stdio {
                     name: "playwright".into(),
-                    url: url.clone(),
+                    command: url.clone(),
+                    args: vec![],
                 }];
                 let mut command = agent.launch(&servers, &home).unwrap().command;
                 command.extend(["mcp".into(), "list".into()]);

@@ -73,6 +73,13 @@ impl<'a> Services<'a> {
             .iter()
             .try_for_each(|s| s.connect(network))
             .map_err(err)?;
+        // The build container downloads through the proxy and the mirror, on its own network.
+        builds::ensure_network(self.podman, &paths.namespace)?;
+        let builds = builds::network(&paths.namespace);
+        [&self.proxy.service, &self.mirror.service]
+            .iter()
+            .try_for_each(|s| s.connect(&builds))
+            .map_err(err)?;
         // On the pod's network, where the mirror has its name and certificate.
         self.mirror
             .publish_jdk_list(&policy.mirror_remotes, network, images::BUILD)
@@ -89,6 +96,9 @@ impl<'a> Services<'a> {
         let mut pods = Vec::new();
         let mut relay_pods = Vec::new();
         let mut passwords = Vec::new();
+        // The build container serves every running project: its identity reaches what any of
+        // their builds may.
+        let mut build_allow = Vec::new();
         for checkout in pod::checkouts(self.podman, &paths.namespace).map_err(|e| err(&e))? {
             let project = Project::new(&paths.namespace, &checkout);
             let allow: Vec<Destination> = policy
@@ -117,18 +127,7 @@ impl<'a> Services<'a> {
                     local: grants.local,
                 });
             }
-            if let Some(identity) = rules_build_identity(&build_credentials(
-                paths,
-                &project,
-                &build_generation(self.podman, &project)?,
-            )) {
-                passwords.push(identity.password_line);
-                sessions.push(egress::SessionEgress {
-                    user: identity.user,
-                    allow: policy.for_build(&checkout),
-                    local: vec![],
-                });
-            }
+            build_allow.extend(policy.for_build(&checkout));
             let subnet = egress::subnet(self.podman, &project.network()).map_err(|e| err(&e))?;
             let mut repos = policy
                 .projects
@@ -147,6 +146,29 @@ impl<'a> Services<'a> {
             pods.push(PodEgress {
                 subnet,
                 allow,
+                sessions,
+            });
+        }
+        let builds = builds::network(&paths.namespace);
+        if self
+            .podman
+            .exists(podman::Object::Network, &builds)
+            .map_err(|e| err(&e))?
+        {
+            let mut sessions = vec![];
+            if let Some(identity) = rules_build_identity(&build_credentials(paths)) {
+                build_allow.sort();
+                build_allow.dedup();
+                passwords.push(identity.password_line);
+                sessions.push(egress::SessionEgress {
+                    user: identity.user,
+                    allow: build_allow,
+                    local: vec![],
+                });
+            }
+            pods.push(PodEgress {
+                subnet: egress::subnet(self.podman, &builds).map_err(|e| err(&e))?,
+                allow: vec![],
                 sessions,
             });
         }
@@ -184,17 +206,15 @@ impl<'a> Services<'a> {
         Ok((identity.user, identity.url))
     }
 
-    /// A pod's build credentials are stable across sessions and never mounted into agents.
-    pub fn build_identity(
-        podman: &Podman,
-        paths: &Paths,
-        project: &Project,
-    ) -> Result<egress::Identity, String> {
-        build_identity_for_generation(paths, project, &build_generation(podman, project)?)
-    }
-
-    pub fn forget_build(paths: &Paths, id: &str) {
-        let _ = std::fs::remove_dir_all(paths.state.join("build-proxies").join(id));
+    /// The build container's credentials: stable while it runs, never mounted into agents.
+    pub fn build_identity(paths: &Paths) -> Result<egress::Identity, String> {
+        let path = build_credentials(paths);
+        if let Some(identity) = egress::Identity::load(&path, "build")? {
+            return Ok(identity);
+        }
+        let identity = egress::Identity::new("build")?;
+        identity.save(&path)?;
+        Ok(identity)
     }
 
     /// Ends a session's identity.
@@ -217,9 +237,9 @@ impl<'a> Services<'a> {
     }
 }
 
-/// A pod's saved build identity, for the proxy rules of every project. One that doesn't load
-/// (written by an older agent-run, or damaged) costs only its own pod the build-only hosts, until
-/// that project is restarted; it mustn't stop the rules of the others, or `agent restart` itself.
+/// The build container's saved identity, for the proxy rules. One that doesn't load (written
+/// by an older agent-run, or damaged) costs builds the build-only hosts until `agent shutdown`;
+/// it mustn't stop the sessions' rules, or `agent restart` itself.
 fn rules_build_identity(path: &std::path::Path) -> Option<egress::Identity> {
     match egress::Identity::load(path, "build") {
         Ok(identity) => identity,
@@ -230,44 +250,12 @@ fn rules_build_identity(path: &std::path::Path) -> Option<egress::Identity> {
     }
 }
 
-fn build_identity_for_generation(
-    paths: &Paths,
-    project: &Project,
-    generation: &str,
-) -> Result<egress::Identity, String> {
-    let path = build_credentials(paths, project, generation);
-    if let Some(identity) = egress::Identity::load(&path, "build")? {
-        return Ok(identity);
-    }
-    let identity = egress::Identity::new("build")?;
-    identity.save(&path)?;
-    Ok(identity)
-}
-
-fn build_generation(podman: &Podman, project: &Project) -> Result<String, String> {
-    let generation = podman
-        .run(&["pod", "inspect", "--format", "{{.Id}}", &project.pod()])
-        .map_err(|e| e.to_string())?;
-    let generation = generation.trim();
-    if generation.len() != 64 || !generation.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "{}: Podman returned an invalid pod ID",
-            project.pod()
-        ));
-    }
-    Ok(generation.to_owned())
-}
-
 /// Labels on a session's container: its agent and its proxy user.
 pub const AGENT_LABEL: &str = "agent-run.agent";
 pub const PROXY_USER_LABEL: &str = "agent-run.proxy-user";
 
-fn build_credentials(paths: &Paths, project: &Project, generation: &str) -> std::path::PathBuf {
-    paths
-        .state
-        .join("build-proxies")
-        .join(&project.id)
-        .join(generation)
+fn build_credentials(paths: &Paths) -> std::path::PathBuf {
+    paths.state.join("build-proxies").join("builds")
 }
 
 fn credentials(paths: &Paths, user: &str) -> std::path::PathBuf {

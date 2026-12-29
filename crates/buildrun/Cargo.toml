@@ -23,6 +23,14 @@ name = "mise-run"
 path = "src/bin/mise-run.rs"
 
 [[bin]]
+name = "browser-run"
+path = "src/bin/browser-run.rs"
+
+[[bin]]
+name = "display-run"
+path = "src/bin/display-run.rs"
+
+[[bin]]
 name = "gradle-run-server"
 path = "src/bin/gradle-run-server.rs"
 

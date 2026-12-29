@@ -159,12 +159,22 @@ Host-tool checks are part of this boundary:
 ## Containers and build state
 
 Each checkout has one internal network and project pod with a shared `keep-id` user
-namespace. Sessions share its build container and localhost. Different checkouts use
-separate project identities and volumes.
+namespace. Different checkouts use separate project identities and volumes. Build
+containers are the machine's: `builds.containers` of them (default 1) serve every project,
+which share their Gradle home, daemons and localhost, so builds of different projects can read
+each other's files. Agents stay apart: an agent mounts only its own project's build state
+and its build container's socket, and the server takes the project and display from the
+session's token (kept on the host, registered in the container's tmpfs), never from the
+request. A project stays in the container its running sessions use; a new one joins a free
+slot, else the container serving the fewest projects, which starts anew with it between
+builds. A container starts anew between builds when its image or settings changed or it's
+older than a day; each start is a clean cold start (`gradle-run-server cold-start`): the
+Gradle home's hook points and derived caches go, and downloaded artifacts must match the
+SHA-1 their folder names. Its sessions' tokens, displays and browsers are registered again.
 
 Agent/build containers use read-only roots, dropped capabilities, no-new-privileges,
 PID limits and policy CPU/memory caps. Defaults are 2 CPUs/2 GiB per agent and
-8 CPUs/16 GiB per project build container. The VM's
+8 CPUs/16 GiB per build container. The VM's
 allocation limits aggregate resources.
 
 `gradle-run`, `cargo-run` and `kotlin-run` run inside an agent container and send cwd, arguments and supported
@@ -262,8 +272,9 @@ Images provide tools and JDKs. Mirror wrapper
 installations check published/configured checksums before marking completion. Refresh
 host SDK licenses without modifying host files, including retries after failed copies.
 
-Displays/browser servers are allocated per session but live in the shared build container.
-Every session in the pod can access them.
+Displays and browsers are allocated per session and live in its build container. A
+session reaches only its own, through its token (`display-run`, `browser-run`); a browser
+reaches the build container's localhost, other projects' servers included.
 
 ## Egress and services
 
@@ -274,7 +285,7 @@ permit named host/port HTTP access.
 - Shared grants are available to builds and agents. `builds.allow` and project build
   additions require a dedicated build proxy identity, never an unauthenticated subnet
   allow. Its credentials live in trusted host state and only the build container's
-  environment; they are reused within a pod and removed on pod teardown/shutdown. Reused
+  environment; they are shared by the build containers and removed on shutdown. Reused
   containers must match the stored identity or require restart. Agents' own credentials
   and unauthenticated requests cannot use build-only hosts. Authenticated session grants combine
   identity and project subnet. One agent type's direct grants do not automatically become
@@ -303,8 +314,8 @@ permit named host/port HTTP access.
   containers mount its certificate; the build server writes a JVM trust store and a PEM
   bundle (public authorities plus agent-run's) before serving. Pods reach the mirror
   directly or through a proxy tunnel; the mirror refuses writes itself. Build repository
-  mappings are captured when the build container starts. Changed mappings require project
-  restart.
+  mappings are captured when a build container starts; changed mappings start it anew
+  between builds.
 
 Authorization reconciliation must reload current trusted policy under the appropriate lock. Desired configuration and successfully applied state
 are distinct. Failed application must remain retryable through the public command even

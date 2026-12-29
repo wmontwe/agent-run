@@ -1,6 +1,6 @@
-//! Each session's display and browser in the build container:
-//! two sessions in one pod get their own, a third pod sees neither, and ending a
-//! session ends only its own. The display and browser on their own:
+//! Each session's display and browser in the build container, through `display-run` and
+//! `browser-run`: two sessions get their own displays, another project's sees neither, screenshots
+//! land in the project's build state, and ending a session ends only its own. The display and browser on their own:
 //! `crates/vision/tests/podman.rs`. Needs the Podman machine.
 //! Run with `cargo test -p agent --test vision -- --ignored`.
 
@@ -31,27 +31,29 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// Calls the session's browser server as the agent's CLI does (MCP over HTTP), from the
-/// agent's container: initialize, then each tool call. Prints every response.
+/// Calls the session's browser as the agent's CLI does (MCP over `browser-run`'s standard input
+/// and output), from the agent's container: initialize, then each tool call. Input stays open
+/// long enough for the answers. Prints every response.
 fn browser(session: &Session, calls: &[(&str, &str)]) -> String {
-    let url = format!(
-        "http://127.0.0.1:{}/mcp",
-        vision::browser_port(session.display)
-    );
-    let mut script = format!(
-        r#"set -e
-u={url}
-h='-H Content-Type:application/json -H Accept:application/json,text/event-stream'
-id=$(curl -s -D - -o /dev/null $h -d '{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}' $u | tr -d '\r' | sed -n 's/^mcp-session-id: //Ip')
-curl -s $h -H "mcp-session-id: $id" -d '{{"jsonrpc":"2.0","method":"notifications/initialized"}}' $u >/dev/null
-"#
-    );
+    let mut lines = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
+    ];
     for (i, (tool, arguments)) in calls.iter().enumerate() {
-        script += &format!(
-            "curl -s --max-time 60 $h -H \"mcp-session-id: $id\" -d '{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}' $u\necho\n",
+        lines.push(format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#,
             i + 2
-        );
+        ));
     }
+    let script = format!(
+        "{{ printf '%s\\n' {}; sleep {}; }} | browser-run",
+        lines
+            .iter()
+            .map(|l| format!("'{l}'"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        10 + 20 * calls.len()
+    );
     text(&exec(&session.name, &[], &script))
 }
 
@@ -82,7 +84,7 @@ fn each_session_sees_its_own_display_and_browser_only() {
         session::start("claude", &root, Some(&sleep_cmd), scratch.paths()).expect("second session");
     let other = session::start("claude", &other_root, Some(&sleep_cmd), scratch.paths())
         .expect("session in another pod");
-    let build = first.project.build_container();
+    let build = first.build_container.clone();
     let display = format!(":{}", first.display);
     let mut failures = Vec::new();
     let mut check = |name: &str, ok: bool, detail: String| {
@@ -153,33 +155,61 @@ fn each_session_sees_its_own_display_and_browser_only() {
         String::new(),
     );
 
-    // Isolation: another pod sees neither the window nor this pod's browser.
+    // Isolation: another project's session doesn't see the window, and its agent reaches the
+    // build container's servers only through its browser: builds of all projects share the
+    // container, and so do their browsers (an accepted risk; see docs/architecture.md).
     check(
-        "another pod doesn't see the window",
+        "another project doesn't see the window",
         !windows(&other).contains("agent-run-window"),
         String::new(),
     );
-    let other_page = browser(
-        &other,
-        &[("browser_navigate", r#"{"url":"http://localhost:8800/"}"#)],
+    let direct = exec(
+        &other.name,
+        &[],
+        "curl -s --max-time 3 http://localhost:8800/",
     );
     check(
-        "another pod's browser can't open this pod's server",
-        !other_page.contains("agent-run-page"),
-        other_page.chars().take(300).collect(),
+        "another project's agent can't reach the build container's server itself",
+        !text(&direct).contains("agent-run-page"),
+        text(&direct),
     );
-
-    // Ending a session stops its browser and leaves the other's.
-    let second_port = vision::browser_port(second.display);
-    second.end();
-    let gone = exec(
+    let shot = browser(
+        &first,
+        &[
+            ("browser_navigate", r#"{"url":"http://localhost:8800/"}"#),
+            ("browser_take_screenshot", "{}"),
+        ],
+    );
+    check(
+        "the session's browser opens a page and takes a screenshot",
+        shot.contains("agent-run-page"),
+        shot.chars().take(300).collect(),
+    );
+    let saved = exec(
         &first.name,
         &[],
-        &format!("curl -s --max-time 3 http://127.0.0.1:{second_port}/mcp"),
+        &format!(
+            "find /build-state/{}/screenshots/display-{} -name '*.png' -size +0 | grep -q .",
+            first.project.id, first.display
+        ),
     );
     check(
-        "an ended session's browser is gone",
-        !gone.status.success(),
+        "the screenshot is in the project's build state, where its agent reads it",
+        saved.status.success(),
+        text(&saved),
+    );
+
+    // Ending a session stops its display and leaves the other's.
+    let second_display = second.display;
+    second.end();
+    let gone = exec(
+        &build,
+        &[],
+        &format!("test ! -e /tmp/agent-run-display-{second_display}"),
+    );
+    check(
+        "an ended session's display is gone",
+        gone.status.success(),
         text(&gone),
     );
     let still = browser(

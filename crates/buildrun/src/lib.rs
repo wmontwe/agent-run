@@ -1,23 +1,27 @@
-//! Agents run builds in the project's build container, on the pod's `localhost`.
+//! Agents run builds in the shared build container, over a Unix socket.
 //!
 //! The protocol is line-based. The client sends a versioned `gradle-run`, `cargo-run`,
-//! `kotlin-run` or `mise-run` greeting, then `cwd`, `display` and
-//! `arg` fields (`key\tvalue`, values escaped), then `run`. The server answers with frames:
+//! `kotlin-run` or `mise-run` greeting, then `token`, `cwd` and `arg` fields (`key\tvalue`,
+//! values escaped), then `run`. The token names the session (see [`registry`]): the server
+//! takes the project and the display from it, never from the request. The server answers with frames:
 //! `out <n>` or `err <n>` followed by n bytes, and finally `exit <code>`. A client that
 //! disconnects cancels its build.
 
+pub mod bridge;
 mod cargo;
 pub mod client;
+pub mod cold;
 pub mod kotlin;
 mod mise;
+pub mod registry;
 pub mod server;
 pub mod trust;
 pub mod wrapper;
 
 use std::io::{self, BufRead, Write};
 
-/// Where the build server listens: the pod's loopback, shared by its containers.
-pub const DEFAULT_PORT: u16 = 7300;
+/// Where the build server listens, in the container, and where agents' containers find it.
+pub const DEFAULT_SOCKET: &str = "/run/agent-run-build/build.sock";
 /// A build backend, not a caller-supplied executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
@@ -40,20 +44,52 @@ impl Tool {
 
     fn hello(self) -> &'static str {
         match self {
-            Self::Gradle => "gradle-run 1",
-            Self::Cargo => "cargo-run 1",
-            Self::Kotlin => "kotlin-run 1",
-            Self::Mise => "mise-run 1",
+            Self::Gradle => "gradle-run 2",
+            Self::Cargo => "cargo-run 2",
+            Self::Kotlin => "kotlin-run 2",
+            Self::Mise => "mise-run 2",
         }
     }
+}
+
+/// A stream to one of the session's own things in the build container, instead of a build: its
+/// browser's MCP server (`browser-run`) or its X display (`display-run`). See [`bridge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bridge {
+    Browser,
+    Display,
+}
+
+impl Bridge {
+    pub fn client(self) -> &'static str {
+        match self {
+            Self::Browser => "browser-run",
+            Self::Display => "display-run",
+        }
+    }
+
+    fn hello(self) -> &'static str {
+        match self {
+            Self::Browser => "browser-run 1",
+            Self::Display => "display-run 1",
+        }
+    }
+}
+
+/// What arrives on the socket: a build, or a bridge for the session with this token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incoming {
+    Build(Request),
+    Bridge(Bridge, String),
 }
 
 /// What a client asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub tool: Tool,
+    /// The session's token.
+    pub token: String,
     pub cwd: String,
-    pub display: Option<String>,
     pub args: Vec<String>,
 }
 
@@ -74,10 +110,12 @@ fn unescape(value: &str) -> String {
 }
 
 pub fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> {
-    let mut text = format!("{}\ncwd\t{}\n", request.tool.hello(), escape(&request.cwd));
-    if let Some(display) = &request.display {
-        text += &format!("display\t{}\n", escape(display));
-    }
+    let mut text = format!(
+        "{}\ntoken\t{}\ncwd\t{}\n",
+        request.tool.hello(),
+        escape(&request.token),
+        escape(&request.cwd)
+    );
     for arg in &request.args {
         text += &format!("arg\t{}\n", escape(arg));
     }
@@ -90,14 +128,33 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// A bridge's request: its greeting, the session's token, `run`.
+pub fn write_bridge(out: &mut impl Write, bridge: Bridge, token: &str) -> io::Result<()> {
+    out.write_all(format!("{}\ntoken\t{}\nrun\n", bridge.hello(), escape(token)).as_bytes())?;
+    out.flush()
+}
+
 pub fn read_request(input: &mut impl BufRead) -> io::Result<Request> {
+    match read_incoming(input)? {
+        Incoming::Build(request) => Ok(request),
+        Incoming::Bridge(bridge, _) => Err(invalid(format!(
+            "{} isn't a build request",
+            bridge.client()
+        ))),
+    }
+}
+
+/// Reads a build's request or a bridge's.
+pub fn read_incoming(input: &mut impl BufRead) -> io::Result<Incoming> {
     let mut line = String::new();
     input.read_line(&mut line)?;
     let tool = match line.trim_end() {
-        "gradle-run 1" => Tool::Gradle,
-        "cargo-run 1" => Tool::Cargo,
-        "kotlin-run 1" => Tool::Kotlin,
-        "mise-run 1" => Tool::Mise,
+        "gradle-run 2" => Tool::Gradle,
+        "cargo-run 2" => Tool::Cargo,
+        "kotlin-run 2" => Tool::Kotlin,
+        "mise-run 2" => Tool::Mise,
+        "browser-run 1" => return read_bridge(input, Bridge::Browser),
+        "display-run 1" => return read_bridge(input, Bridge::Display),
         other => return Err(invalid(format!("unsupported build request: {other:?}"))),
     };
     let mut request = Request {
@@ -111,19 +168,37 @@ pub fn read_request(input: &mut impl BufRead) -> io::Result<Request> {
         }
         let line = line.trim_end_matches('\n');
         if line == "run" {
-            return Ok(request);
+            return Ok(Incoming::Build(request));
         }
         let (key, value) = line
             .split_once('\t')
             .ok_or_else(|| invalid(format!("bad field: {line:?}")))?;
         let value = unescape(value);
         match key {
+            "token" => request.token = value,
             "cwd" => request.cwd = value,
-            "display" => request.display = Some(value),
             "arg" => request.args.push(value),
             _ => return Err(invalid(format!("unknown field: {key}"))),
         }
     }
+}
+
+fn read_bridge(input: &mut impl BufRead, bridge: Bridge) -> io::Result<Incoming> {
+    let mut token = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Err(invalid("request ended early"));
+        }
+        match line.trim_end_matches('\n').split_once('\t') {
+            None if line == "run\n" => break,
+            Some(("token", value)) => token = Some(unescape(value)),
+            _ => return Err(invalid(format!("bad field: {line:?}"))),
+        }
+    }
+    let token = token.ok_or_else(|| invalid("no token"))?;
+    Ok(Incoming::Bridge(bridge, token))
 }
 
 /// One frame of the server's answer.
@@ -187,7 +262,7 @@ mod tests {
         let request = Request {
             tool: Tool::Gradle,
             cwd: "/work/app\twith tab".into(),
-            display: Some(":1".into()),
+            token: "0123456789abcdef0123456789abcdef".into(),
             args: vec![
                 ":app:test".into(),
                 "--tests".into(),
@@ -200,8 +275,12 @@ mod tests {
         assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
         assert!(read_request(&mut "hello\n".as_bytes()).is_err());
         assert!(
-            read_request(&mut "gradle-run 1\ncwd\t/x\n".as_bytes()).is_err(),
+            read_request(&mut "gradle-run 2\ncwd\t/x\n".as_bytes()).is_err(),
             "no run line"
+        );
+        assert!(
+            read_request(&mut "gradle-run 1\ncwd\t/x\nrun\n".as_bytes()).is_err(),
+            "version 1 carried the display, not a token: refused"
         );
     }
 
@@ -210,7 +289,7 @@ mod tests {
         let request = Request {
             tool: Tool::Cargo,
             cwd: "/work/λ".into(),
-            display: None,
+            token: String::new(),
             args: vec![
                 "+1.99.1".into(),
                 "test".into(),
@@ -220,12 +299,12 @@ mod tests {
         };
         let mut wire = Vec::new();
         write_request(&mut wire, &request).unwrap();
-        assert!(wire.starts_with(b"cargo-run 1\n"));
+        assert!(wire.starts_with(b"cargo-run 2\n"));
         assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
-        assert!(read_request(&mut b"cargo-run 2\nrun\n".as_slice()).is_err());
+        assert!(read_request(&mut b"cargo-run 3\nrun\n".as_slice()).is_err());
         assert!(read_request(&mut b"sh 1\nrun\n".as_slice()).is_err());
         assert_eq!(
-            read_request(&mut b"gradle-run 1\ncwd\t/work\nrun\n".as_slice())
+            read_request(&mut b"gradle-run 2\ncwd\t/work\nrun\n".as_slice())
                 .unwrap()
                 .tool,
             Tool::Gradle
@@ -237,7 +316,7 @@ mod tests {
         let request = Request {
             tool: Tool::Kotlin,
             cwd: "/work/project".into(),
-            display: Some(":3".into()),
+            token: "fedcba9876543210fedcba9876543210".into(),
             args: vec![
                 "do".into(),
                 "custom".into(),
@@ -249,9 +328,9 @@ mod tests {
         };
         let mut wire = Vec::new();
         write_request(&mut wire, &request).unwrap();
-        assert!(wire.starts_with(b"kotlin-run 1\n"));
+        assert!(wire.starts_with(b"kotlin-run 2\n"));
         assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
-        assert!(read_request(&mut b"kotlin-run 2\nrun\n".as_slice()).is_err());
+        assert!(read_request(&mut b"kotlin-run 1\nrun\n".as_slice()).is_err());
     }
 
     #[test]
@@ -259,12 +338,12 @@ mod tests {
         let request = Request {
             tool: Tool::Mise,
             cwd: "/work/project".into(),
-            display: None,
+            token: String::new(),
             args: vec!["exec".into(), "--".into(), "rg".into(), "--version".into()],
         };
         let mut wire = Vec::new();
         write_request(&mut wire, &request).unwrap();
-        assert!(wire.starts_with(b"mise-run 1\n"));
+        assert!(wire.starts_with(b"mise-run 2\n"));
         assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
     }
 
