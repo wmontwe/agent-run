@@ -131,6 +131,37 @@ pub fn run_args(
 /// Where the container's Git finds the host's global ignore file.
 const IGNORE_IN_CONTAINER: &str = "/etc/agent-run/gitignore";
 
+/// What every agent is told about the workspace's Git: its metadata is read-only (always, see
+/// `workspace::inspect`), so committing is the user's.
+pub const GIT_INSTRUCTIONS: &str = "Git metadata in the workspace is read-only, so `git add`, \
+     `git commit` and anything else that writes `.git` fail here (\"Unable to create \
+     '.git/index.lock': Read-only file system\"). Don't try to commit: give the user the exact \
+     `git add` and `git commit` commands to run instead.";
+
+/// Told when the host's global ignore file hides the checkout's top-level `.memory/`.
+pub const MEMORY_IGNORED_INSTRUCTIONS: &str = "The container's Git uses the host's global \
+     ignore file (`/etc/agent-run/gitignore`), which contains `/.memory`: new files in the \
+     repository's top-level `.memory/` don't show in `git status`. Check that folder with \
+     `ls .memory` or `git status --ignored .memory`, and when you give the user commands to \
+     commit new files there, use `git add -f`. Nested `.memory/` folders, such as an engram \
+     context repository's `projects/*/.memory/`, aren't affected.";
+
+/// Whether the host's global ignore file hides the checkout's top-level `.memory/` (engram's
+/// setup adds `/.memory`), as the container's Git sees it.
+pub fn ignores_top_level_memory() -> bool {
+    global_ignore()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|text| lists_top_level_memory(&text))
+}
+
+/// An anchored `/.memory` entry; an unanchored one would hide nested folders too.
+fn lists_top_level_memory(ignore: &str) -> bool {
+    ignore
+        .lines()
+        .map(str::trim)
+        .any(|line| line == "/.memory" || line == "/.memory/")
+}
+
 /// The host's global ignore file, found as Git finds it: `core.excludesFile`, else
 /// `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`.
 fn global_ignore() -> Option<PathBuf> {
@@ -221,6 +252,24 @@ fn host_mounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_anchored_memory_entry_hides_the_top_level_folder() {
+        assert!(lists_top_level_memory(
+            "*.engram-backup\n/.memory\nCLAUDE.local.md\n"
+        ));
+        assert!(lists_top_level_memory("  /.memory/  \n"));
+        // Unanchored, commented or a different folder: not what the instructions describe.
+        for other in [
+            ".memory\n",
+            "# /.memory\n",
+            "/.memory-old\n",
+            "/a/.memory\n",
+            "",
+        ] {
+            assert!(!lists_top_level_memory(other), "{other:?}");
+        }
+    }
 
     fn scratch_paths() -> (Host, PathBuf) {
         let base = std::env::temp_dir().join(format!("agent-session-test-{}", std::process::id()));

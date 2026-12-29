@@ -127,7 +127,10 @@ local and staged settings are deliberately not copied. See the
 
 Optional global instructions go in `~/.config/agent-run/instructions.md`. Agents receive them
 read-only, followed by what agent-run tells every session itself: how to build, the network and
-GitHub access, and the knowledge folder. Use it only for your own additions.
+GitHub access, the knowledge folder, that the workspace's Git is read-only (agents give you the
+`git add` and `git commit` commands instead of committing), and, if your global gitignore lists
+`/.memory`, that new files in the top-level `.memory/` don't show in `git status`. Use it only for
+your own additions.
 
 ## Pi with a local model
 

@@ -348,6 +348,10 @@ impl Engram {
     /// project has an override of its own.
     pub const INSTRUCTIONS: &str = "Read `AGENTS.override.md` in the project root if it starts with `<!-- engram:generated`: it holds the project's `AGENTS.md` followed by this project's Engram context. Otherwise read `CLAUDE.local.md` in the project root as well: it holds this project's Engram context.";
 
+    /// For every agent of a project that links engram, beside the read-only workspace Git: saves
+    /// go through the engram service and are committed on the host.
+    pub const SAVE_INSTRUCTIONS: &str = "Engram memory saves through the engram MCP server still work as usual: they don't use the workspace's Git.";
+
     /// Commits the context on the host if a session asked to save since the last commit:
     /// engram's own save, signed as the user's commits are; its output is captured, not shown,
     /// since the agent's interface may be on the terminal. Returns the commit's summary.

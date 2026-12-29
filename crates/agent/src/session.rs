@@ -312,7 +312,14 @@ pub fn prepare(
                         egress::INSTRUCTIONS,
                         relay::INSTRUCTIONS,
                         ::knowledge::INSTRUCTIONS,
+                        sessions::GIT_INSTRUCTIONS,
                     ];
+                    if sessions::ignores_top_level_memory() {
+                        instructions_extra.push(sessions::MEMORY_IGNORED_INSTRUCTIONS);
+                    }
+                    if engram.is_some() {
+                        instructions_extra.push(engram::Engram::SAVE_INSTRUCTIONS);
+                    }
                     if engram.is_some() && !cli.reads_engram_entry() {
                         instructions_extra.push(engram::Engram::INSTRUCTIONS);
                     }
